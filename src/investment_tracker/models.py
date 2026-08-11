@@ -20,6 +20,8 @@ class Transaction:
     trade_date: str  # YYYYMMDD
     quantity: float
     txn_type: str  # "BUY" or "SELL"
+    price_eur: float = 0.0  # per-share price, in EUR
+    commission_eur: float = 0.0
 
 
 @dataclass
@@ -30,7 +32,9 @@ class EnrichedPosition:
     industry: str
     asset_class: str
     country: str = "Unknown"
+    currency: str = "Unknown"  # native trading currency, e.g. "USD", "EUR"
     sector_weightings: dict[str, float] | None = None  # for funds/ETFs: sector -> weight (0-1)
+    country_weightings: dict[str, float] | None = None  # for funds/ETFs: country -> weight (0-1)
     dividends_received: float = 0.0
     realized_capital_gain: float = 0.0  # from partial sells while still holding the position
     name: str | None = None

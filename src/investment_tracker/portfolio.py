@@ -57,7 +57,13 @@ def load_positions_and_transactions(
                 continue
 
             transactions.append(
-                Transaction(trade_date=trade_date, quantity=txn_quantity, txn_type=txn_type)
+                Transaction(
+                    trade_date=trade_date,
+                    quantity=txn_quantity,
+                    txn_type=txn_type,
+                    price_eur=price,
+                    commission_eur=commission,
+                )
             )
 
         transactions_by_symbol[symbol] = transactions

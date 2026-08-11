@@ -3,8 +3,9 @@ import sys
 from pathlib import Path
 
 from investment_tracker.discovery import find_portfolio_csv
-from investment_tracker.dividends import fetch_dividends_received
+from investment_tracker.dividends import fetch_dividend_totals
 from investment_tracker.enrich import enrich_positions
+from investment_tracker.history import build_portfolio_history
 from investment_tracker.portfolio import load_positions_and_transactions
 from investment_tracker.report import render_report
 from investment_tracker.simulate import build_simulated_position, parse_simulation_spec
@@ -64,13 +65,38 @@ def main() -> None:
             sys.exit(1)
 
     enriched = enrich_positions(positions)
+    dividends_by_symbol_by_year: dict[str, dict[int, float]] = {}
     for position in enriched:
-        position.dividends_received = (
-            fetch_dividends_received(
-                position.symbol, transactions_by_symbol.get(position.symbol, [])
-            )
-            * position.eur_conversion_rate
+        total, by_year = fetch_dividend_totals(
+            position.symbol, transactions_by_symbol.get(position.symbol, [])
         )
+        position.dividends_received = total * position.eur_conversion_rate
         position.realized_capital_gain = realized_gain_by_symbol.get(position.symbol, 0.0)
+        if by_year:
+            dividends_by_symbol_by_year[position.symbol] = {
+                year: amount * position.eur_conversion_rate for year, amount in by_year.items()
+            }
 
-    render_report(enriched, pdf_path=None if args.no_pdf else args.pdf)
+    history_df = None
+    asset_class_history_df = None
+    if not args.no_pdf:
+        real_transactions = {
+            symbol: txns
+            for symbol, txns in transactions_by_symbol.items()
+            if not any(p.simulated for p in enriched if p.symbol == symbol)
+        }
+        asset_class_by_symbol = {p.symbol: p.asset_class for p in enriched if not p.simulated}
+        try:
+            history_df, asset_class_history_df = build_portfolio_history(
+                real_transactions, asset_class_by_symbol
+            )
+        except Exception as exc:
+            print(f"Warning: could not build historical chart data: {exc}", file=sys.stderr)
+
+    render_report(
+        enriched,
+        pdf_path=None if args.no_pdf else args.pdf,
+        history_df=history_df,
+        asset_class_history_df=asset_class_history_df,
+        dividends_by_symbol_by_year=dividends_by_symbol_by_year,
+    )

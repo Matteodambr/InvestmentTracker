@@ -5,9 +5,12 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
+import pandas as pd
+import plotly.graph_objects as go
 from rich.console import Console
 from rich.table import Table
 
+from investment_tracker import charts
 from investment_tracker.models import CAPITAL_GAINS_TAX_RATE, EnrichedPosition
 
 _CHROME_CANDIDATES = (
@@ -48,7 +51,13 @@ def _fmt_symbol(symbol: str, name: str | None) -> str:
     return f"{symbol} ({name})"
 
 
-def render_report(positions: list[EnrichedPosition], pdf_path: Path | None = None) -> None:
+def render_report(
+    positions: list[EnrichedPosition],
+    pdf_path: Path | None = None,
+    history_df: pd.DataFrame | None = None,
+    asset_class_history_df: pd.DataFrame | None = None,
+    dividends_by_symbol_by_year: dict[str, dict[int, float]] | None = None,
+) -> None:
     console = Console(record=pdf_path is not None, width=200 if pdf_path is not None else None)
     has_simulated = any(p.simulated for p in positions)
     total_value = sum(p.market_value for p in positions)
@@ -109,13 +118,52 @@ def render_report(positions: list[EnrichedPosition], pdf_path: Path | None = Non
     console.print()
     _render_allocation_table(console, positions, total_value, "asset_class", "Asset Class Allocation")
     console.print()
-    _render_allocation_table(console, positions, total_value, "country", "Geographic Allocation")
+    _render_allocation_table(
+        console,
+        positions,
+        total_value,
+        "country",
+        "Geographic Allocation",
+        weightings_attr="country_weightings",
+    )
+    console.print()
+    _render_allocation_table(console, positions, total_value, "currency", "Currency Allocation")
 
     if pdf_path is not None:
-        _export_pdf(console, pdf_path)
+        figures = _build_figures(history_df, asset_class_history_df, dividends_by_symbol_by_year)
+        _export_pdf(console, pdf_path, figures=figures)
 
 
-def _export_pdf(console: Console, pdf_path: Path) -> None:
+def _build_figures(
+    history_df: pd.DataFrame | None,
+    asset_class_history_df: pd.DataFrame | None,
+    dividends_by_symbol_by_year: dict[str, dict[int, float]] | None,
+) -> list[tuple[str, go.Figure]]:
+    figures: list[tuple[str, go.Figure]] = []
+    if history_df is not None and not history_df.empty:
+        figures.append(
+            ("Portfolio Value vs. Benchmarks", charts.build_portfolio_value_chart(history_df))
+        )
+    if asset_class_history_df is not None and not asset_class_history_df.empty:
+        figures.append(
+            (
+                "Asset Allocation Over Time",
+                charts.build_asset_allocation_over_time_chart(asset_class_history_df),
+            )
+        )
+    if dividends_by_symbol_by_year:
+        figures.append(
+            (
+                "Dividend Income by Year",
+                charts.build_dividend_income_chart(dividends_by_symbol_by_year),
+            )
+        )
+    return figures
+
+
+def _export_pdf(
+    console: Console, pdf_path: Path, figures: list[tuple[str, go.Figure]] | None = None
+) -> None:
     chrome = next((c for c in _CHROME_CANDIDATES if shutil.which(c)), None)
     if chrome is None:
         print(
@@ -128,9 +176,13 @@ def _export_pdf(console: Console, pdf_path: Path) -> None:
         return
 
     html = console.export_html(inline_styles=True)
+    if figures:
+        html = charts.combine_html(html, figures)
     html = html.replace(
         "</head>",
-        "<style>@page { size: A4 landscape; margin: 0.4in; }</style></head>",
+        "<style>@page { size: A4 landscape; margin: 0.4in; } "
+        "* { print-color-adjust: exact; -webkit-print-color-adjust: exact; }"
+        "</style></head>",
         1,
     )
 
@@ -197,7 +249,15 @@ def _render_positions_table(
             target_text = "-"
         else:
             target_style = _gain_loss_style(p.target_mean_price - p.current_price)
-            target_text = f"[{target_style}]{_fmt_money(p.target_mean_price)}[/{target_style}]"
+            target_pct = (
+                (p.target_mean_price - p.current_price) / p.current_price * 100
+                if p.current_price
+                else None
+            )
+            target_text = (
+                f"[{target_style}]{_fmt_money(p.target_mean_price)} "
+                f"({_fmt_pct(target_pct)})[/{target_style}]"
+            )
         symbol_text = _fmt_symbol(p.symbol, p.name)
         if p.simulated:
             symbol_text = f"[yellow]{symbol_text} †[/yellow]"
@@ -264,13 +324,14 @@ def _render_positions_table(
         gain_loss_pct=total_return_net_pct,
     )
 
-    console.print(table)
-    console.print(
+    table.caption = (
         "[blue]* Money you would receive today if you sold everything right now "
         f"(current market value minus {CAPITAL_GAINS_TAX_RATE:.0%} tax on the portfolio's net "
         "unrealized gain, i.e. losing positions offset winning ones as with Italian "
         "minusvalenze, before broker commissions).[/blue]"
     )
+    table.caption_justify = "left"
+    console.print(table)
 
 
 def _add_summary_row(
@@ -335,10 +396,16 @@ def _render_allocation_table(
     total_value: float,
     group_attr: str,
     title: str,
+    weightings_attr: str | None = None,
 ) -> None:
     grouped: dict[str, float] = defaultdict(float)
     for p in positions:
-        grouped[getattr(p, group_attr)] += p.market_value
+        weightings = getattr(p, weightings_attr, None) if weightings_attr else None
+        if weightings:
+            for category, weight in weightings.items():
+                grouped[category] += p.market_value * weight
+        else:
+            grouped[getattr(p, group_attr)] += p.market_value
 
     table = Table(title=title)
     table.add_column("Category")
