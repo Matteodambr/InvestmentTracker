@@ -216,3 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Investment Tracker: personal portfolio data
+data/*.csv
+portfolio_report.pdf
