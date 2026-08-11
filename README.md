@@ -62,13 +62,18 @@ The report is printed to the terminal and, unless `--no-pdf` is passed, also exp
 | Realized net (26% tax)        |          |          |        |                  |              |    €11.10 |      +0.20% |           |        |
 +-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
 | Unrealized (capital gain)     |          |          |        |                  |              |   €695.00 |     +12.41% |           |        |
-| Unrealized net (26% tax) *    |          |          |        |                  |    €6,114.30 |   €514.30 |      +9.18% |           |        |
+| Unrealized net (26% tax)      |          |          |        |                  |  €6,114.30 * |   €514.30 |      +9.18% |           |        |
 +-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
 | Total (realized + unrealized) |          |          |        |                  |    €6,360.50 |   €760.50 |     +13.58% |           |        |
 | Total net (after tax)         |          |          |        |                  |    €6,162.77 |   €562.77 |     +10.05% |           |        |
 +-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
-* Money received if everything were sold in this moment (current market value minus 26% tax on capital gain).
 ```
+
+**\* Money received if everything were sold in this moment (current market value minus 26% tax on capital gain).**
+
+<div align="center">
+
+```text
 
 ```text
              Sector Allocation

@@ -316,8 +316,9 @@ def _render_positions_table(
     )
     _add_summary_row(
         table,
-        f"Unrealized net ({tax_config.capital_gains_tax_rate:.0%} tax) [blue]*[/blue]",
+        f"Unrealized net ({tax_config.capital_gains_tax_rate:.0%} tax)",
         market_value=total_value - (unrealized - unrealized_net),
+        market_value_suffix=" [blue]*[/blue]",
         gain_loss=unrealized_net,
         gain_loss_pct=unrealized_net_pct,
         market_value_style="blue",
@@ -341,9 +342,9 @@ def _render_positions_table(
     )
 
     table.caption = (
-        "[blue]* Money received if everything were sold in this moment "
+        "[bold blue]* Money received if everything were sold in this moment "
         f"(current market value minus {tax_config.capital_gains_tax_rate:.0%} tax on capital "
-        "gain).[/blue]"
+        "gain).[/bold blue]"
     )
     table.caption_justify = "left"
     console.print(table)
@@ -353,6 +354,7 @@ def _add_summary_row(
     table: Table,
     label: str,
     market_value: float | None = None,
+    market_value_suffix: str = "",
     gain_loss: float | None = None,
     gain_loss_pct: float | None = None,
     dividends: float | None = None,
@@ -367,6 +369,7 @@ def _add_summary_row(
         "",
         "",
         f"[bold {market_value_style}]{_fmt_money(market_value)}[/bold {market_value_style}]"
+        f"{market_value_suffix}"
         if market_value is not None
         else "",
         f"[bold {gain_loss_style}]{_fmt_money(gain_loss)}[/bold {gain_loss_style}]"
