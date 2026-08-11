@@ -11,7 +11,8 @@ from rich.console import Console
 from rich.table import Table
 
 from investment_tracker import charts
-from investment_tracker.models import CAPITAL_GAINS_TAX_RATE, EnrichedPosition
+from investment_tracker.config import TaxConfig
+from investment_tracker.models import EnrichedPosition
 
 _CHROME_CANDIDATES = (
     "google-chrome",
@@ -53,11 +54,13 @@ def _fmt_symbol(symbol: str, name: str | None) -> str:
 
 def render_report(
     positions: list[EnrichedPosition],
+    tax_config: TaxConfig | None = None,
     pdf_path: Path | None = None,
     history_df: pd.DataFrame | None = None,
     asset_class_history_df: pd.DataFrame | None = None,
     dividends_by_symbol_by_year: dict[str, dict[int, float]] | None = None,
 ) -> None:
+    tax_config = tax_config or TaxConfig()
     console = Console(record=pdf_path is not None, width=200 if pdf_path is not None else None)
     has_simulated = any(p.simulated for p in positions)
     total_value = sum(p.market_value for p in positions)
@@ -67,15 +70,26 @@ def render_report(
     # of positions still held). Unrealized: paper gains on positions still
     # held (price appreciation on shares not yet sold).
     realized_dividends = sum(p.dividends_received for p in positions)
-    realized_dividends_net = sum(p.dividends_net_of_tax for p in positions)
+    realized_dividends_net = sum(
+        p.dividends_net_of_tax(tax_config.dividends_tax_rate) for p in positions
+    )
     realized_capital_gain = sum(p.realized_capital_gain for p in positions)
-    realized_capital_gain_net = sum(p.realized_capital_gain_net_of_tax for p in positions)
-    # Italian capital gains tax ("minusvalenze") lets losses on some positions
-    # offset gains on others if realized in the same period, so unrealized tax
-    # is computed on the net gain/loss across the whole portfolio rather than
-    # per position.
+    realized_capital_gain_net = sum(
+        p.realized_capital_gain_net_of_tax(tax_config.capital_gains_tax_rate) for p in positions
+    )
+    # With offset_losses enabled (Italian "minusvalenze"), losses on some
+    # positions offset gains on others, so unrealized tax is computed on the
+    # net gain/loss across the whole portfolio rather than per position.
     unrealized = sum(p.gain_loss for p in positions)
-    unrealized_net = unrealized * (1 - CAPITAL_GAINS_TAX_RATE) if unrealized > 0 else unrealized
+    if tax_config.offset_losses:
+        unrealized_net = (
+            unrealized * (1 - tax_config.capital_gains_tax_rate) if unrealized > 0 else unrealized
+        )
+    else:
+        unrealized_net = sum(
+            p.gain_loss * (1 - tax_config.capital_gains_tax_rate) if p.gain_loss > 0 else p.gain_loss
+            for p in positions
+        )
 
     total_return = realized_dividends + realized_capital_gain + unrealized
     total_return_net = realized_dividends_net + realized_capital_gain_net + unrealized_net
@@ -93,6 +107,7 @@ def render_report(
         console,
         positions,
         total_value,
+        tax_config,
         realized_dividends,
         realized_dividends_net,
         realized_capital_gain,
@@ -216,6 +231,7 @@ def _render_positions_table(
     console: Console,
     positions: list[EnrichedPosition],
     total_value: float,
+    tax_config: TaxConfig,
     realized_dividends: float,
     realized_dividends_net: float,
     realized_capital_gain: float,
@@ -278,7 +294,7 @@ def _render_positions_table(
     _add_summary_row(table, "Realized (dividends)", dividends=realized_dividends)
     _add_summary_row(
         table,
-        f"Realized net ({CAPITAL_GAINS_TAX_RATE:.0%} tax)",
+        f"Realized net ({tax_config.dividends_tax_rate:.0%} tax)",
         dividends=realized_dividends_net,
     )
     table.add_section()
@@ -290,7 +306,7 @@ def _render_positions_table(
     )
     _add_summary_row(
         table,
-        f"Realized net ({CAPITAL_GAINS_TAX_RATE:.0%} tax)",
+        f"Realized net ({tax_config.capital_gains_tax_rate:.0%} tax)",
         gain_loss=realized_capital_gain_net,
         gain_loss_pct=realized_capital_gain_net_pct,
     )
@@ -300,7 +316,7 @@ def _render_positions_table(
     )
     _add_summary_row(
         table,
-        f"Unrealized net ({CAPITAL_GAINS_TAX_RATE:.0%} tax) [blue]*[/blue]",
+        f"Unrealized net ({tax_config.capital_gains_tax_rate:.0%} tax) [blue]*[/blue]",
         market_value=total_value - (unrealized - unrealized_net),
         gain_loss=unrealized_net,
         gain_loss_pct=unrealized_net_pct,
@@ -316,7 +332,7 @@ def _render_positions_table(
     )
     _add_summary_row(
         table,
-        f"Total net ({CAPITAL_GAINS_TAX_RATE:.0%} tax)",
+        "Total net (after tax)",
         market_value=(total_value - (unrealized - unrealized_net))
         + realized_dividends_net
         + realized_capital_gain_net,
@@ -325,10 +341,9 @@ def _render_positions_table(
     )
 
     table.caption = (
-        "[blue]* Money you would receive today if you sold everything right now "
-        f"(current market value minus {CAPITAL_GAINS_TAX_RATE:.0%} tax on the portfolio's net "
-        "unrealized gain, i.e. losing positions offset winning ones as with Italian "
-        "minusvalenze, before broker commissions).[/blue]"
+        "[blue]* Money received if everything were sold in this moment "
+        f"(current market value minus {tax_config.capital_gains_tax_rate:.0%} tax on capital "
+        "gain).[/blue]"
     )
     table.caption_justify = "left"
     console.print(table)

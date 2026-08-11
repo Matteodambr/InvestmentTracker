@@ -1,17 +1,118 @@
 # InvestmentTracker
 
-Shows your current investment positions, gain/loss, and sector/asset-class allocation, using a Yahoo Finance portfolio export enriched with live prices via `yfinance`.
+A portfolio reporting tool that goes beyond the default Yahoo Finance portfolio view. It takes a Yahoo Finance portfolio export and enriches it with live market data to produce a more detailed report than Yahoo's own dashboard — with custom breakdowns (allocation by sector, asset class, geography, and currency; price targets; tax-aware gain/loss) and room to grow: it's built so more custom tables, charts, or analyses can be added as needed.
 
 ## Usage
 
 1. In Yahoo Finance, go to your portfolio and export it to CSV (Portfolio → download/export icon).
 2. Place the exported CSV in the `data/` directory (exactly one CSV file should be there).
-3. Run:
+3. Install [uv](https://docs.astral.sh/uv/) if you don't already have it:
+
+   ```sh
+   # macOS / Linux
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+
+   # Windows (PowerShell)
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+
+4. Run:
 
    ```sh
    uv sync
    uv run investment-tracker
    ```
+
+## Configuring tax rates
+
+The "net" figures in the report apply a flat tax rate to capital gains and dividends, configured in `config.toml` at the project root:
+
+```toml
+capital_gains_tax_rate = 0.26
+dividends_tax_rate = 0.26
+offset_losses = true
+```
+
+- `capital_gains_tax_rate` / `dividends_tax_rate` — edit these to your own country's rates. Both default to 26%, the Italian flat "imposta sostitutiva".
+- `offset_losses` — controls how tax is calculated on your still-held positions' paper gains, if you sold everything today. With `true` (default), a loss on one position cancels out part of the tax owed on a gain in another, so you're only taxed on the portfolio's net gain (e.g. Position A up €1,000, Position B down €400 → taxed on €600 net; matches Italy's "minusvalenze" rule). With `false`, each winning position is taxed on its own gain, ignoring losses elsewhere (same example → taxed on €1,000).
+
+If `config.toml` is missing or a key is omitted, that value falls back to its default shown above.
+
+## Example output
+
+The report is printed to the terminal and, unless `--no-pdf` is passed, also exported as a PDF.
+
+**Numbers below are illustrative, not real portfolio data.**
+
+<div align="center">
+
+```text
+                                                                    Positions
++-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
+| Symbol                        | Quantity | Avg Cost |  Price |        1Y Target | Market Value | Gain/Loss | Gain/Loss % | Dividends | Weight |
++-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
+| ACME (Acme Corp)              |      100 |   €25.00 | €31.50 | €35.00 (+11.11%) |    €3,150.00 |   €650.00 |     +26.00% |    €42.00 | 50.04% |
+| WGT (Widget ETF)              |       50 |   €40.00 | €38.20 |                - |    €1,910.00 |   €-90.00 |      -4.50% |         - | 30.34% |
+| FOO (Foo Fund)                |       20 |   €55.00 | €61.75 |                - |    €1,235.00 |   €135.00 |     +12.27% |     €8.50 | 19.62% |
++-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
+| Realized (dividends)          |          |          |        |                  |              |           |             |    €50.50 |        |
+| Realized net (26% tax)        |          |          |        |                  |              |           |             |    €37.37 |        |
++-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
+| Realized (capital gain)       |          |          |        |                  |              |    €15.00 |      +0.27% |           |        |
+| Realized net (26% tax)        |          |          |        |                  |              |    €11.10 |      +0.20% |           |        |
++-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
+| Unrealized (capital gain)     |          |          |        |                  |              |   €695.00 |     +12.41% |           |        |
+| Unrealized net (26% tax) *    |          |          |        |                  |    €6,114.30 |   €514.30 |      +9.18% |           |        |
++-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
+| Total (realized + unrealized) |          |          |        |                  |    €6,360.50 |   €760.50 |     +13.58% |           |        |
+| Total net (after tax)         |          |          |        |                  |    €6,162.77 |   €562.77 |     +10.05% |           |        |
++-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
+* Money received if everything were sold in this moment (current market value minus 26% tax on capital gain).
+```
+
+```text
+             Sector Allocation
++------------------+--------------+--------+
+| Category         | Market Value | Weight |
++------------------+--------------+--------+
+| Technology       |    €3,150.00 | 50.04% |
+| Diversified Fund |    €1,910.00 | 30.34% |
+| Industrials      |    €1,235.00 | 19.62% |
++------------------+--------------+--------+
+```
+
+```text
+       Asset Class Allocation
++----------+--------------+--------+
+| Category | Market Value | Weight |
++----------+--------------+--------+
+| Equity   |    €4,385.00 | 69.66% |
+| ETF      |    €1,910.00 | 30.34% |
++----------+--------------+--------+
+```
+
+```text
+          Geographic Allocation
++---------------+--------------+--------+
+| Category      | Market Value | Weight |
++---------------+--------------+--------+
+| United States |    €3,150.00 | 50.04% |
+| Germany       |    €1,999.00 | 31.76% |
+| Unknown       |    €1,146.00 | 18.20% |
++---------------+--------------+--------+
+```
+
+```text
+        Currency Allocation
++----------+--------------+--------+
+| Category | Market Value | Weight |
++----------+--------------+--------+
+| USD      |    €3,150.00 | 50.04% |
+| EUR      |    €3,145.00 | 49.96% |
++----------+--------------+--------+
+```
+
+</div>
 
 ## Simulating a hypothetical purchase
 
@@ -28,22 +129,3 @@ uv run investment-tracker --simulate EUDF.DE:1500 --simulate NVDA:500
 ```
 
 The simulated position is added at its current market price (so it starts at €0 gain/loss) and is marked with a `†` in the Positions table and a footnote, so it's never confused with a real holding.
-
-## Historical charts (PDF only)
-
-When exporting to PDF, the report also includes:
-
-- **Portfolio value vs. benchmarks** — reconstructed daily from your transaction history since your first trade, compared against the S&P 500 (`CSPX.L`), MSCI World (`SWDA.L`), MSCI ACWI (`SSAC.L`), and Euro Stoxx 50 (`EXW1.DE`). Each benchmark line simulates investing your actual contributions, on the days you made them, into that benchmark instead — so the comparison is fair to contribution timing, not just a rebased index. Invested capital (net cash you've put in via BUYs, net of SELLs) is plotted as a separate dashed line so new deposits are never mistaken for investment gains.
-- **Asset allocation over time** — a 100%-stacked view of how your equity/ETF/fund/crypto mix has drifted. This applies each holding's *current* asset classification retroactively across its full history, which is a simplification (a symbol's classification essentially never changes) but worth knowing about.
-- **Dividend income by year** — stacked bars by symbol (top holdings + "Other"), with a line showing the yearly total.
-
-These require additional historical price lookups via `yfinance` (one bulk call per symbol/currency/benchmark, not per day) and are skipped entirely with `--no-pdf`.
-
-## Notes
-
-- The exported CSV is a transaction history, not a snapshot of current holdings — the tool aggregates BUY/SELL rows per symbol (average-cost method) into net positions. Rows without a transaction type (e.g. watchlist entries) are ignored.
-- Current prices, sector, industry, and asset class are fetched live from Yahoo Finance via `yfinance`, not read from the CSV.
-- Dividends received are computed by replaying each symbol's historical per-share dividend payments (`yfinance`) against the shares actually held on each ex-dividend date, based on your BUY/SELL transaction history. The yearly breakdown used for the dividend chart converts each year's amount at today's spot EUR rate, not the historical rate for that year — an approximation, consistent with how current dividend totals are already converted.
-- The Currency Allocation table groups each holding by the currency it trades in (e.g. a USD-listed ETF counts fully as USD exposure), not by look-through economic exposure of its underlying holdings.
-- Tax figures (the "Net" row) apply a flat 26% Italian "imposta sostitutiva" to both capital gains and dividends. This is a simplification: foreign-source dividends (e.g. US, German stocks) are also subject to withholding tax in the source country before reaching you, which this report does not model. Treat the Net figures as an approximation, not a precise tax calculation.
-- Portfolio CSVs in `data/` are gitignored since they contain personal financial data.

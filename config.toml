@@ -1,0 +1,20 @@
+# TAX RATES ON CAPITAL/DIVIDEND GAINS
+# ============================================================================
+# Tax rates applied to retrieve "net" values. Defaults match the
+# Italian flat "imposta sostitutiva" of 26%. Foreign-source dividends are also
+# subject to withholding tax in the source country before reaching you, which
+# this report does not model — treat net figures as an approximation.
+capital_gains_tax_rate = 0.26
+dividends_tax_rate = 0.26
+
+# TAX EXEMPTIONS ON CAPITAL LOSSES
+# ============================================================================
+# Controls how tax is calculated on your still-held positions' paper gains
+# ("unrealized capital gain").
+# true (default): a loss on one position cancels out part of the tax owed on
+#   a gain in another, so you're only taxed on the portfolio's total net gain.
+#   Example: Position A is up €1,000, Position B is down €400 -> taxed on
+#   €600 net. This matches Italy's "minusvalenze" rule.
+# false: each winning position is taxed on its own gain, ignoring losses
+#   elsewhere in the portfolio. Same example -> taxed on €1,000, not €600.
+offset_losses = true

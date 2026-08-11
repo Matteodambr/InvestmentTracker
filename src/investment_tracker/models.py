@@ -1,11 +1,5 @@
 from dataclasses import dataclass
 
-# Italian flat "imposta sostitutiva" rate applied to both capital gains and
-# dividend income in this report. Foreign-source dividends are also subject to
-# withholding tax in the source country before reaching the investor, which
-# this simplified model ignores (see README).
-CAPITAL_GAINS_TAX_RATE = 0.26
-
 
 @dataclass
 class Position:
@@ -73,24 +67,27 @@ class EnrichedPosition:
             return None
         return (self.gain_loss / self.cost_basis_total) * 100
 
-    @property
-    def dividends_net_of_tax(self) -> float:
-        return self.dividends_received * (1 - CAPITAL_GAINS_TAX_RATE)
+    def dividends_net_of_tax(self, dividends_tax_rate: float) -> float:
+        return self.dividends_received * (1 - dividends_tax_rate)
 
-    @property
-    def realized_capital_gain_net_of_tax(self) -> float:
+    def realized_capital_gain_net_of_tax(self, capital_gains_tax_rate: float) -> float:
         if self.realized_capital_gain > 0:
-            return self.realized_capital_gain * (1 - CAPITAL_GAINS_TAX_RATE)
+            return self.realized_capital_gain * (1 - capital_gains_tax_rate)
         return self.realized_capital_gain
 
     @property
     def total_return(self) -> float:
         return self.gain_loss + self.dividends_received + self.realized_capital_gain
 
-    @property
-    def total_return_net_of_tax(self) -> float:
-        capital_gain_net = self.gain_loss * (1 - CAPITAL_GAINS_TAX_RATE) if self.gain_loss > 0 else self.gain_loss
-        return capital_gain_net + self.dividends_net_of_tax + self.realized_capital_gain_net_of_tax
+    def total_return_net_of_tax(self, capital_gains_tax_rate: float, dividends_tax_rate: float) -> float:
+        capital_gain_net = (
+            self.gain_loss * (1 - capital_gains_tax_rate) if self.gain_loss > 0 else self.gain_loss
+        )
+        return (
+            capital_gain_net
+            + self.dividends_net_of_tax(dividends_tax_rate)
+            + self.realized_capital_gain_net_of_tax(capital_gains_tax_rate)
+        )
 
     def weight_pct(self, total_portfolio_value: float) -> float:
         if total_portfolio_value == 0:

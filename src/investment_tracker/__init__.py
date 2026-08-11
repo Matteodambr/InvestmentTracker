@@ -2,6 +2,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from investment_tracker.config import load_tax_config
 from investment_tracker.discovery import find_portfolio_csv
 from investment_tracker.dividends import fetch_dividend_totals
 from investment_tracker.enrich import enrich_positions
@@ -40,6 +41,8 @@ def main() -> None:
         "e.g. --simulate EUDF.DE:1500. Repeatable to simulate multiple buys at once.",
     )
     args = parser.parse_args()
+
+    tax_config = load_tax_config()
 
     try:
         csv_path = args.file if args.file else find_portfolio_csv()
@@ -95,6 +98,7 @@ def main() -> None:
 
     render_report(
         enriched,
+        tax_config=tax_config,
         pdf_path=None if args.no_pdf else args.pdf,
         history_df=history_df,
         asset_class_history_df=asset_class_history_df,
