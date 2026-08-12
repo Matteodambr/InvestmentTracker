@@ -221,3 +221,4 @@ __marimo__/
 data/*.csv
 portfolio_report.pdf
 /Transaction export.csv
+*.csv
