@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 investment-tracker = "investment_tracker:main"
+investment-tracker-reconcile = "investment_tracker.reconcile:main"
 
 [build-system]
 requires = ["uv_build>=0.11.21,<0.12.0"]
