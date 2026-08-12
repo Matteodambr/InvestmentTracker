@@ -71,10 +71,6 @@ The report is printed to the terminal and, unless `--no-pdf` is passed, also exp
 
 **\* Money received if everything were sold in this moment (current market value minus 26% tax on capital gain).**
 
-<div align="center">
-
-```text
-
 ```text
              Sector Allocation
 +------------------+--------------+--------+
@@ -134,3 +130,15 @@ uv run investment-tracker --simulate EUDF.DE:1500 --simulate NVDA:500
 ```
 
 The simulated position is added at its current market price (so it starts at €0 gain/loss) and is marked with a `†` in the Positions table and a footnote, so it's never confused with a real holding.
+
+## Reconciling Trade Republic buys with Yahoo Finance
+
+Yahoo Finance's portfolio CSV doesn't always match Trade Republic's records: Trade Republic reports everything in EUR (converting foreign-currency trades and folding in fees), while Yahoo Finance expects the purchase price in the stock's own native trading currency (e.g. USD for a US stock). Trade Republic can also split a single purchase into multiple execution rows.
+
+`investment-tracker-reconcile` reads a Trade Republic "Transaction export.csv", combines split BUY executions of the same stock within the same minute, and computes the fee-inclusive average buy price, total shares, and trade date needed for Yahoo Finance's "Purchase Price" / "Quantity" / "Trade Date" fields. The average price is converted back into the stock's native currency using the historical EUR exchange rate on the trade date, and shown with its currency symbol (e.g. `$229.07`) so you know which currency to enter it in.
+
+```sh
+uv run investment-tracker-reconcile --file "Transaction export.csv"
+```
+
+This only prints a table to the terminal — it doesn't modify `data/` or any tracked file. You'll still need to map each ISIN to its Yahoo Finance ticker yourself.

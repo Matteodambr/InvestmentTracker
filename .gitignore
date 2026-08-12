@@ -220,3 +220,4 @@ __marimo__/
 # Investment Tracker: personal portfolio data
 data/*.csv
 portfolio_report.pdf
+/Transaction export.csv
