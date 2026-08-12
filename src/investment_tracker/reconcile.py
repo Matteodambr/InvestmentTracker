@@ -24,7 +24,7 @@ class BuyLot:
     shares: float
     avg_price_eur: float  # per-share, fee-inclusive, in EUR (as recorded by Trade Republic)
     total_cost_eur: float  # abs(amount) + abs(fee), summed across the lot, in EUR
-    currency: str  # native trading currency, e.g. "USD", "EUR"
+    currency: str  # native trading currency, as resolved from yfinance
     avg_price_native: float  # avg_price_eur converted to the native trading currency
 
 
@@ -53,6 +53,7 @@ def parse_trade_republic_buys(csv_path: Path) -> list[BuyLot]:
         avg_price_eur = total_cost / shares
         trade_date = group["date"].iloc[0].replace("-", "")
 
+        name = names.iloc[0] if not names.empty else ""
         currency = get_currency(symbol)
         eur_rate = eur_rate_on_date(currency, trade_date)  # multiply native by this to get EUR
         avg_price_native = avg_price_eur / eur_rate if eur_rate else avg_price_eur
@@ -60,7 +61,7 @@ def parse_trade_republic_buys(csv_path: Path) -> list[BuyLot]:
         lots.append(
             BuyLot(
                 symbol=symbol,
-                name=names.iloc[0] if not names.empty else "",
+                name=name,
                 trade_date=trade_date,
                 shares=shares,
                 avg_price_eur=avg_price_eur,
