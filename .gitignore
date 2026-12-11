@@ -219,6 +219,7 @@ __marimo__/
 
 # Investment Tracker: personal portfolio data
 data/*.csv
+/data/yahoo-refresh/
 portfolio_report.pdf
 /Transaction export.csv
 *.csv
