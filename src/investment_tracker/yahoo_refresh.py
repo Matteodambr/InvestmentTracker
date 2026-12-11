@@ -72,13 +72,22 @@ def main() -> None:
     data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     parser = argparse.ArgumentParser(description="Download a Yahoo Finance portfolio CSV and run the report.")
     parser.add_argument("--portfolio-url", default=os.environ.get("YAHOO_FINANCE_PORTFOLIO_URL"))
-    parser.add_argument("--profile", type=Path, default=data_home / "investment-tracker/yahoo-browser")
+    parser.add_argument(
+        "--browser", choices=("chromium", "chrome"), default="chromium",
+        help="Use Playwright Chromium or installed Google Chrome",
+    )
+    parser.add_argument("--profile", type=Path, help="Dedicated browser user data directory")
     parser.add_argument("--output", type=Path, default=DEFAULT_EXPORT, help="Path for the latest validated CSV")
     parser.add_argument("--sign-in", action="store_true", help="Open the browser for interactive Yahoo sign-in")
     parser.add_argument("--headed", action="store_true", help="Show the browser during the refresh")
     parser.add_argument("--export-selector", help="CSS selector for the Yahoo export control")
     parser.add_argument("--no-pdf", action="store_true", help="Print the report without exporting a PDF")
     args = parser.parse_args()
+
+    profile_name = "yahoo-chrome" if args.browser == "chrome" else "yahoo-browser"
+    profile = (args.profile or data_home / "investment-tracker" / profile_name).expanduser().resolve()
+    # Chrome needs the same OS credential store when launched manually and by Playwright.
+    ignored_args = ["--password-store=basic", "--use-mock-keychain"] if args.browser == "chrome" else None
 
     url = urlsplit(args.portfolio_url or "")
     host = url.hostname or ""
@@ -91,13 +100,14 @@ def main() -> None:
         parser.exit(1, "Install the Yahoo refresh extra with uv sync --extra yahoo.\n")
 
     try:
-        args.profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+        profile.mkdir(parents=True, mode=0o700, exist_ok=True)
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch_persistent_context(
-                args.profile,
-                channel="chromium",
+                profile,
+                channel=args.browser,
                 headless=not (args.sign_in or args.headed),
                 accept_downloads=True,
+                ignore_default_args=ignored_args,
             )
             try:
                 page = browser.pages[0] if browser.pages else browser.new_page()
@@ -110,7 +120,7 @@ def main() -> None:
                     urlsplit(page.url).hostname in {"login.yahoo.com", "consent.yahoo.com"}
                     or signed_out.is_visible()
                 ):
-                    raise ValueError("Yahoo requires sign-in or consent. Rerun with --sign-in on the cloud desktop.")
+                    raise ValueError("Yahoo requires sign-in or consent. Sign in again with the same browser profile.")
                 if response is not None and response.status >= 400:
                     raise ValueError(f"Yahoo returned HTTP {response.status} for the portfolio page")
                 _update_export(page, args.output, args.export_selector)

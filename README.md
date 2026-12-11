@@ -65,6 +65,29 @@ the control or there are multiple matches, use `--headed` to inspect the
 portfolio page and `--export-selector` to specify the export control's CSS
 selector.
 
+### Use a dedicated Google Chrome profile
+
+If Yahoo sign-in fails in the Playwright window, try signing in through an
+installed Google Chrome on a desktop you can use again. On Linux, run these
+commands from the repository root with the portfolio URL set as above:
+
+```sh
+profile="${XDG_DATA_HOME:-$HOME/.local/share}/investment-tracker/yahoo-chrome"
+mkdir -p -m 700 "$profile"
+google-chrome --user-data-dir="$profile" "$YAHOO_FINANCE_PORTFOLIO_URL"
+```
+
+Sign in and open your portfolio. Close all windows for this dedicated profile
+before running the refresh so that Chrome releases the profile:
+
+```sh
+uv run --extra yahoo investment-tracker-refresh --browser chrome --profile "$profile"
+```
+
+Use the same Chrome profile and OS account for future refreshes. The Chrome
+option uses the installed browser, so you can skip the Playwright Chromium
+installation for this setup. Keep the profile outside the repository.
+
 ## Configuring tax rates
 
 The "net" figures in the report apply a flat tax rate to capital gains and dividends, configured in `config.toml` at the project root:
