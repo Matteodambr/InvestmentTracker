@@ -23,6 +23,71 @@ A portfolio reporting tool that goes beyond the default Yahoo Finance portfolio 
    uv run investment-tracker
    ```
 
+## Refresh directly from Yahoo Finance
+
+The optional refresh command opens your Yahoo Finance portfolio, downloads its
+transaction CSV and runs the report. It works with a dedicated Chromium profile
+on your computer or on the cloud desktop.
+
+1. From the repository root, install the optional browser tools:
+
+   ```sh
+   uv run --extra yahoo playwright install --no-shell chromium
+   ```
+
+2. Set the URL to the portfolio you normally export. From a terminal on the
+   cloud desktop, run the sign-in command, finish signing in and accepting
+   consent in the browser, then press Enter in the terminal.
+
+   ```sh
+   export YAHOO_FINANCE_PORTFOLIO_URL='https://finance.yahoo.com/portfolio/your-portfolio-id/view'
+   uv run --extra yahoo investment-tracker-refresh --sign-in
+   ```
+
+3. With the same URL set, run the refresh whenever you want a new report:
+
+   ```sh
+   uv run --extra yahoo investment-tracker-refresh
+   ```
+
+   Use `--no-pdf` for terminal output only or `--headed` to see the browser
+   during the refresh. You can also pass the URL with `--portfolio-url`.
+
+The latest valid export goes to `data/yahoo-refresh/portfolio.csv` by default.
+If a download fails or the CSV is invalid, the command keeps the prior export
+and exits. If Yahoo requests sign-in again, repeat step 2. The browser profile
+defaults to `~/.local/share/investment-tracker/yahoo-browser` (or its equivalent
+under `XDG_DATA_HOME`). Use the same `--profile` path for setup and refresh if
+you override it. A new cloud environment may require signing in again.
+
+The command looks for a control labeled Download or Export. If Yahoo changes
+the control or there are multiple matches, use `--headed` to inspect the
+portfolio page and `--export-selector` to specify the export control's CSS
+selector.
+
+### Use a dedicated Google Chrome profile
+
+If Yahoo sign-in fails in the Playwright window, try signing in through an
+installed Google Chrome on a desktop you can use again. On Linux, run these
+commands from the repository root with the portfolio URL set as above:
+
+```sh
+profile="${XDG_DATA_HOME:-$HOME/.local/share}/investment-tracker/yahoo-chrome"
+mkdir -p -m 700 "$profile"
+google-chrome --user-data-dir="$profile" "$YAHOO_FINANCE_PORTFOLIO_URL"
+```
+
+Sign in and open your portfolio. Close all windows for this dedicated profile
+before running the refresh so that Chrome releases the profile:
+
+```sh
+uv run --extra yahoo investment-tracker-refresh --browser chrome --profile "$profile"
+```
+
+Use the same Chrome profile and OS account for future refreshes. The Chrome
+option uses the installed browser, so you can skip the Playwright Chromium
+installation for this setup. Keep the profile outside the repository.
+
 ## Configuring tax rates
 
 The "net" figures in the report apply a flat tax rate to capital gains and dividends, configured in `config.toml` at the project root:

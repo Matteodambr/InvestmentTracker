@@ -12,7 +12,7 @@ from investment_tracker.report import render_report
 from investment_tracker.simulate import build_simulated_position, parse_simulation_spec
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Show current positions and allocation from a Yahoo Finance portfolio export.")
     parser.add_argument(
         "--file",
@@ -40,7 +40,7 @@ def main() -> None:
         help="Add a hypothetical purchase to the report without touching your real data, "
         "e.g. --simulate EUDF.DE:1500. Repeatable to simulate multiple buys at once.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     tax_config = load_tax_config()
 

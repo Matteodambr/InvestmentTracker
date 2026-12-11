@@ -5,6 +5,10 @@ import pandas as pd
 from investment_tracker.fx import eur_rate_on_date, get_currency
 from investment_tracker.models import Position, Transaction
 
+PORTFOLIO_COLUMNS = frozenset(
+    ("Symbol", "Trade Date", "Transaction Type", "Quantity", "Purchase Price", "Commission")
+)
+
 
 def load_positions(csv_path: Path) -> list[Position]:
     positions, _, _ = load_positions_and_transactions(csv_path)

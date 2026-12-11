@@ -14,9 +14,13 @@ dependencies = [
     "yfinance>=0.2.51",
 ]
 
+[project.optional-dependencies]
+yahoo = ["playwright>=1.55,<2"]
+
 [project.scripts]
 investment-tracker = "investment_tracker:main"
 investment-tracker-reconcile = "investment_tracker.reconcile:main"
+investment-tracker-refresh = "investment_tracker.yahoo_refresh:main"
 
 [build-system]
 requires = ["uv_build>=0.11.21,<0.12.0"]
