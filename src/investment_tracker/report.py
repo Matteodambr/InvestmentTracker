@@ -21,6 +21,32 @@ _CHROME_CANDIDATES = (
     "chromium-browser",
 )
 
+_PDF_STYLES = """
+<style>
+@page { size: A4 landscape; margin: 0.4in; }
+* { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+body { margin: 0; }
+pre { margin: 0; font-size: 11px; line-height: 1.3; break-inside: avoid; }
+.allocation-tables {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 16px;
+    margin-top: 12px;
+}
+.allocation-column pre + pre { margin-top: 8px; }
+.chart-page {
+    break-before: page;
+    break-inside: avoid;
+    width: 275mm;
+}
+</style>
+"""
+
+_PDF_TABLE_FRAGMENT = (
+    '<pre style="font-family:Menlo,DejaVu Sans Mono,Consolas,monospace">'
+    "<code>{code}</code></pre>"
+)
+
 
 def _fmt_money(value: float) -> str:
     return f"€{value:,.2f}"
@@ -128,57 +154,58 @@ def render_report(
             "[yellow]† Simulated position from --simulate: not a real holding, added only to "
             "preview its effect on this report.[/yellow]"
         )
-    console.print()
-    _render_sector_allocation_table(console, positions, total_value)
-    console.print()
-    _render_allocation_table(console, positions, total_value, "asset_class", "Asset Class Allocation")
-    console.print()
-    _render_allocation_table(
-        console,
-        positions,
-        total_value,
-        "country",
-        "Geographic Allocation",
-        weightings_attr="country_weightings",
+    html = console.export_html(inline_styles=True) if pdf_path is not None else None
+    allocation_tables = (
+        _build_sector_allocation_table(positions, total_value),
+        _build_allocation_table(positions, total_value, "asset_class", "Asset Class Allocation"),
+        _build_allocation_table(
+            positions,
+            total_value,
+            "country",
+            "Geographic Allocation",
+            weightings_attr="country_weightings",
+        ),
+        _build_allocation_table(positions, total_value, "currency", "Currency Allocation"),
     )
-    console.print()
-    _render_allocation_table(console, positions, total_value, "currency", "Currency Allocation")
+    allocation_html = []
+    for table in allocation_tables:
+        console.print()
+        console.print(table)
+        if html is not None:
+            allocation_html.append(
+                console.export_html(inline_styles=True, code_format=_PDF_TABLE_FRAGMENT)
+            )
 
-    if pdf_path is not None:
+    if pdf_path is not None and html is not None:
         figures = _build_figures(history_df, asset_class_history_df, dividends_by_symbol_by_year)
-        _export_pdf(console, pdf_path, figures=figures)
+        sector, asset_class, geographic, currency = allocation_html
+        sections = (
+            '<section class="allocation-tables">'
+            f'{sector}{geographic}'
+            f'<div class="allocation-column">{asset_class}{currency}</div>'
+            "</section>"
+        )
+        sections += charts.chart_pages_html(figures)
+        html = html.replace("</body>", sections + "</body>", 1)
+        _export_pdf(html, pdf_path)
 
 
 def _build_figures(
     history_df: pd.DataFrame | None,
     asset_class_history_df: pd.DataFrame | None,
     dividends_by_symbol_by_year: dict[str, dict[int, float]] | None,
-) -> list[tuple[str, go.Figure]]:
-    figures: list[tuple[str, go.Figure]] = []
+) -> list[go.Figure]:
+    figures: list[go.Figure] = []
     if history_df is not None and not history_df.empty:
-        figures.append(
-            ("Portfolio Value vs. Benchmarks", charts.build_portfolio_value_chart(history_df))
-        )
+        figures.append(charts.build_portfolio_value_chart(history_df))
     if asset_class_history_df is not None and not asset_class_history_df.empty:
-        figures.append(
-            (
-                "Asset Allocation Over Time",
-                charts.build_asset_allocation_over_time_chart(asset_class_history_df),
-            )
-        )
-    if dividends_by_symbol_by_year:
-        figures.append(
-            (
-                "Dividend Income by Year",
-                charts.build_dividend_income_chart(dividends_by_symbol_by_year),
-            )
-        )
+        figures.append(charts.build_asset_allocation_over_time_chart(asset_class_history_df))
+    if dividends_by_symbol_by_year and any(dividends_by_symbol_by_year.values()):
+        figures.append(charts.build_dividend_income_chart(dividends_by_symbol_by_year))
     return figures
 
 
-def _export_pdf(
-    console: Console, pdf_path: Path, figures: list[tuple[str, go.Figure]] | None = None
-) -> None:
+def _export_pdf(html: str, pdf_path: Path) -> None:
     chrome = next((c for c in _CHROME_CANDIDATES if shutil.which(c)), None)
     if chrome is None:
         print(
@@ -190,16 +217,7 @@ def _export_pdf(
         )
         return
 
-    html = console.export_html(inline_styles=True)
-    if figures:
-        html = charts.combine_html(html, figures)
-    html = html.replace(
-        "</head>",
-        "<style>@page { size: A4 landscape; margin: 0.4in; } "
-        "* { print-color-adjust: exact; -webkit-print-color-adjust: exact; }"
-        "</style></head>",
-        1,
-    )
+    html = html.replace("</head>", _PDF_STYLES + "</head>", 1)
 
     with tempfile.NamedTemporaryFile(suffix=".html", mode="w", delete=False) as tmp:
         tmp.write(html)
@@ -385,9 +403,9 @@ def _add_summary_row(
     )
 
 
-def _render_sector_allocation_table(
-    console: Console, positions: list[EnrichedPosition], total_value: float
-) -> None:
+def _build_sector_allocation_table(
+    positions: list[EnrichedPosition], total_value: float
+) -> Table:
     grouped: dict[str, float] = defaultdict(float)
     for p in positions:
         if p.sector_weightings:
@@ -405,17 +423,16 @@ def _render_sector_allocation_table(
         weight = (value / total_value * 100) if total_value else 0.0
         table.add_row(category, _fmt_money(value), f"{weight:.2f}%")
 
-    console.print(table)
+    return table
 
 
-def _render_allocation_table(
-    console: Console,
+def _build_allocation_table(
     positions: list[EnrichedPosition],
     total_value: float,
     group_attr: str,
     title: str,
     weightings_attr: str | None = None,
-) -> None:
+) -> Table:
     grouped: dict[str, float] = defaultdict(float)
     for p in positions:
         weightings = getattr(p, weightings_attr, None) if weightings_attr else None
@@ -434,4 +451,4 @@ def _render_allocation_table(
         weight = (value / total_value * 100) if total_value else 0.0
         table.add_row(category, _fmt_money(value), f"{weight:.2f}%")
 
-    console.print(table)
+    return table

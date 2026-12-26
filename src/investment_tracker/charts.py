@@ -3,34 +3,47 @@ import plotly.graph_objects as go
 
 from investment_tracker.history import BENCHMARK_TICKERS
 
-# Validated dark-mode categorical palette (see dataviz skill reference
-# palette) — fixed order, assigned by entity identity, never cycled.
-_DARK_SURFACE = "#1a1a19"
-_TEXT_PRIMARY = "#ffffff"
-_TEXT_SECONDARY = "#c3c2b7"
-_GRID = "#3a3a37"
+_TEXT_PRIMARY = "#172b40"
+_TEXT_SECONDARY = "#506277"
+_GRID = "#dce4ec"
 _CATEGORICAL = [
-    "#3987e5",  # blue
-    "#d95926",  # orange
-    "#199e70",  # aqua
-    "#c98500",  # yellow
-    "#d55181",  # magenta
-    "#008300",  # green
-    "#9085e9",  # violet
-    "#e66767",  # red
+    "#1764ae",
+    "#c06020",
+    "#007e71",
+    "#8055a6",
+    "#ad4978",
+    "#5d742b",
+    "#927118",
+    "#b5484f",
 ]
-_INVESTED_CAPITAL_COLOR = "#8a8a86"  # muted gray, baseline reference not a series
-_OTHER_COLOR = "#6b6b67"
+_INVESTED_CAPITAL_COLOR = "#62758a"
+_OTHER_COLOR = "#748597"
 
 _LAYOUT_DEFAULTS = dict(
-    paper_bgcolor=_DARK_SURFACE,
-    plot_bgcolor=_DARK_SURFACE,
-    font=dict(color=_TEXT_PRIMARY, family="Helvetica, Arial, sans-serif"),
-    legend=dict(font=dict(color=_TEXT_PRIMARY)),
-    margin=dict(l=60, r=30, t=60, b=40),
-    xaxis=dict(gridcolor=_GRID, linecolor=_GRID, zerolinecolor=_GRID),
-    yaxis=dict(gridcolor=_GRID, linecolor=_GRID, zerolinecolor=_GRID),
+    template="none",
+    paper_bgcolor="white",
+    plot_bgcolor="white",
+    font=dict(color=_TEXT_SECONDARY, family="Helvetica, Arial, sans-serif", size=16),
+    legend=dict(orientation="h", x=0, y=-0.13, yanchor="top"),
+    margin=dict(l=100, r=30, t=105, b=115),
+    xaxis=dict(showgrid=False, showline=True, linecolor=_GRID),
+    yaxis=dict(gridcolor=_GRID, zerolinecolor=_GRID, automargin=True),
 )
+
+
+def _style_chart(fig: go.Figure, title: str, subtitle: str, unit: dict) -> None:
+    fig.update_layout(
+        **_LAYOUT_DEFAULTS,
+        title=dict(
+            text=title,
+            x=0.03,
+            xanchor="left",
+            font=dict(size=30, color=_TEXT_PRIMARY),
+            subtitle=dict(text=subtitle, font=dict(size=16, color=_TEXT_SECONDARY)),
+        ),
+        hovermode="x unified",
+    )
+    fig.update_yaxes(**unit)
 
 
 def build_portfolio_value_chart(history_df: pd.DataFrame) -> go.Figure:
@@ -40,7 +53,9 @@ def build_portfolio_value_chart(history_df: pd.DataFrame) -> go.Figure:
         go.Scatter(
             x=history_df.index,
             y=history_df["invested_capital"],
-            name="Invested capital (contributions)",
+            name="Invested capital",
+            legendrank=20,
+            mode="lines",
             line=dict(color=_INVESTED_CAPITAL_COLOR, width=2, dash="dash"),
             hovertemplate="%{y:,.0f} €<extra>Invested capital</extra>",
         )
@@ -50,30 +65,34 @@ def build_portfolio_value_chart(history_df: pd.DataFrame) -> go.Figure:
             x=history_df.index,
             y=history_df["portfolio_value"],
             name="Portfolio value",
-            line=dict(color=_CATEGORICAL[0], width=3),
+            legendrank=10,
+            mode="lines",
+            line=dict(color=_CATEGORICAL[0], width=3.5),
             hovertemplate="%{y:,.0f} €<extra>Portfolio value</extra>",
         )
     )
 
     for i, (slug, (display_name, _)) in enumerate(BENCHMARK_TICKERS.items()):
         column = f"benchmark_{slug}"
-        if column not in history_df:
+        if column not in history_df or history_df[column].isna().all():
             continue
         fig.add_trace(
             go.Scatter(
                 x=history_df.index,
                 y=history_df[column],
                 name=display_name,
-                line=dict(color=_CATEGORICAL[(i + 1) % len(_CATEGORICAL)], width=2),
+                mode="lines",
+                connectgaps=True,
+                line=dict(color=_CATEGORICAL[i + 1], width=1.8),
                 hovertemplate="%{y:,.0f} €<extra>" + display_name + "</extra>",
             )
         )
 
-    fig.update_layout(
-        **_LAYOUT_DEFAULTS,
-        title="Portfolio Value vs. Benchmarks (contribution-timing-fair)",
-        hovermode="x unified",
-        yaxis_title="EUR",
+    _style_chart(
+        fig,
+        "Portfolio value vs. benchmarks",
+        "Benchmarks apply the portfolio’s net contributions at the same dates where data is available.",
+        dict(tickprefix="€", tickformat=",.0f"),
     )
     return fig
 
@@ -97,12 +116,11 @@ def build_asset_allocation_over_time_chart(asset_class_history_df: pd.DataFrame)
             )
         )
 
-    layout = dict(_LAYOUT_DEFAULTS)
-    layout["yaxis"] = dict(_LAYOUT_DEFAULTS["yaxis"], range=[0, 100], title="% of portfolio")
-    fig.update_layout(
-        **layout,
-        title="Asset Allocation Over Time",
-        hovermode="x unified",
+    _style_chart(
+        fig,
+        "Asset allocation over time",
+        "Share of market value by asset class",
+        dict(range=[0, 100], dtick=25, ticksuffix="%"),
     )
     return fig
 
@@ -161,40 +179,40 @@ def build_dividend_income_chart(
             y=[total_by_year[year] for year in all_years],
             name="Total",
             mode="lines+markers",
-            line=dict(color=_TEXT_PRIMARY, width=2),
-            marker=dict(size=8),
+            line=dict(color=_TEXT_PRIMARY, width=2, dash="dot"),
+            marker=dict(size=7),
             hovertemplate="%{y:,.0f} €<extra>Total</extra>",
         )
     )
 
-    layout = dict(_LAYOUT_DEFAULTS)
-    layout["xaxis"] = dict(_LAYOUT_DEFAULTS["xaxis"], type="category")
-    fig.update_layout(
-        **layout,
-        title="Dividend Income by Year",
-        barmode="stack",
-        hovermode="x unified",
-        yaxis_title="EUR",
+    _style_chart(
+        fig,
+        "Dividend income by year",
+        "Gross dividends by holding",
+        dict(tickprefix="€", rangemode="tozero"),
     )
+    fig.update_layout(barmode="stack", bargap=0.45, legend_traceorder="normal")
+    fig.update_xaxes(type="category", automargin=True)
+    if len(all_years) <= 10:
+        fig.update_traces(
+            selector=dict(name="Total"),
+            mode="lines+markers+text",
+            text=[f"€{total_by_year[year]:,.2f}" for year in all_years],
+            textposition="top center",
+            textfont=dict(color=_TEXT_PRIMARY),
+            cliponaxis=False,
+        )
     return fig
 
 
-def combine_html(rich_table_html: str, figures: list[tuple[str, go.Figure]]) -> str:
-    if not figures:
-        return rich_table_html
-
-    fragments: list[str] = []
-    for i, (title, fig) in enumerate(figures):
+def chart_pages_html(figures: list[go.Figure]) -> str:
+    pages = []
+    for i, fig in enumerate(figures):
         chart_html = fig.to_html(
             full_html=False,
-            include_plotlyjs=(True if i == 0 else False),
-            config={"displayModeBar": False},
+            include_plotlyjs=i == 0,
+            default_height="178mm",
+            config={"staticPlot": True},
         )
-        fragments.append(
-            f'<div style="background:{_DARK_SURFACE};color:{_TEXT_PRIMARY};'
-            f'padding:24px 8px;">'
-            f'<h2 style="color:{_TEXT_PRIMARY};font-family:Helvetica,Arial,sans-serif;">'
-            f"{title}</h2>{chart_html}</div>"
-        )
-
-    return rich_table_html.replace("</body>", "".join(fragments) + "</body>", 1)
+        pages.append(f'<section class="chart-page">{chart_html}</section>')
+    return "".join(pages)

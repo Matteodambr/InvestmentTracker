@@ -1,0 +1,28 @@
+# InvestmentTracker: agent instructions
+
+Python CLI that turns a Yahoo Finance portfolio export into a report (terminal and PDF). Run commands from the repository root with `uv`. See `README.md` for full usage.
+
+## What requests mean
+
+| Request | Do this |
+|---|---|
+| "update", "refresh", "run the report" | `uv run investment-tracker` with the CSV in `data/`; this rewrites `portfolio_report.pdf` |
+| "what if I buy X?" | `uv run investment-tracker --no-pdf --simulate TICKER:AMOUNT_EUR` (repeat the flag for several purchases) |
+| Match Trade Republic buys to Yahoo | `uv run investment-tracker-reconcile --file "Transaction export.csv"` |
+| Investment ideas, fund comparisons, portfolio review | Follow `.agents/skills/investment-research/SKILL.md` |
+
+"Update" on its own does not mean upgrading dependencies or changing code.
+
+## Updating the report
+
+1. The user exports the CSV from Yahoo Finance by hand. `data/` must hold exactly one CSV; if there are several, ask which to use and pass it with `--file`.
+2. Run the command. It needs internet access for market data, and Chrome or Chromium for the PDF.
+3. Read the output for warnings. A missing quote can count as zero, and a missing exchange rate can fall back to 1:1, so do not present affected totals as reliable.
+4. Summarize: portfolio value, unrealized gain, total gain before and after tax, best and worst positions, and anything odd, such as CSV rows with no quantity (these are left out of the report).
+
+## Rules
+
+- Use `--no-pdf` for simulations; otherwise they overwrite the real report.
+- Do not edit the CSV in `data/` unless asked.
+- Portfolio data is private. CSVs and `portfolio_report.pdf` are gitignored: never commit them, and never put holdings or amounts in tracked files or web searches.
+- Tax rates are set in `config.toml`. Net figures are estimates.
