@@ -40,6 +40,9 @@ _FINER = {"Yearly": "Monthly", "Quarterly": "Weekly", "Monthly": "Daily", "Weekl
 # Explanations behind the question marks, by the title they belong to.
 _HINTS = {
     "Holdings value": "What your open positions are worth now, at the latest prices, in euros.",
+    "Holdings after tax": "About what would reach your bank account if you sold everything now: the value of your "
+    "holdings minus the tax on their gain. Selling fees are not included. Dividends and earlier sales are not "
+    "counted, because you have already received that money.",
     "Money put in": "New money you added in the selected range. When you sell, that money is assumed to pay for "
     "your next purchases, so it is not counted twice and this never goes below zero.",
     "Gain": "How much your investments have earned in the selected range: price changes on what you hold, "
@@ -298,6 +301,11 @@ def _overview(s: Selection) -> list:
     tiles = [_tile(
         value_label, _money(s.value),
         f"{count} position{'' if count == 1 else 's'}, valued {valued:%Y-%m-%d %H:%M}", "Holdings value",
+    ), _tile(
+        "Holdings after tax",
+        _money(totals_for(
+            s.report.valuation, s.report.instruments, s.report.history, s.symbols).liquidation_value_net),
+        "What you would receive if you sold now",
     )]
     children = [_gain_split(s)]
     if s.frame is not None:

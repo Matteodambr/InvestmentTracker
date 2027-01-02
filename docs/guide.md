@@ -224,6 +224,8 @@ Replace `default` with the name of your portfolio if you gave it one.
 - **Gains** include positions you have sold. Market value covers open ones only.
 - **Realised gain** comes from what you sold: proceeds after fees, minus the average cost of
   those shares. **Unrealised gain** is the value of what you still own minus its cost.
+- **Holdings after tax** is what you would receive if you sold everything now: the value of your
+  holdings minus the tax on their gain. Selling fees are not included.
 - Realised gain, unrealised gain and dividends, minus stamp duty, add up to your gain after
   tax. In a shorter range, each is its change over that range. Selling at a profit moves the
   profit from unrealised to realised, so the unrealised part can fall without a loss.

@@ -6,6 +6,7 @@
 
 - Overview separates realised gain (from what you sold) and unrealised gain (on what you still
   own), both after tax, and shows how they add up to your gain after tax.
+- Holdings after tax: about what you would receive if you sold everything now.
 - A Realised gains view with both gains over time, realised gain by period and every sale.
 - Holdings lists sold positions, and shows realised and unrealised gain after tax.
 - The JSON report includes the cost and realised gain of each sale.

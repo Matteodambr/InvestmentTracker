@@ -14,8 +14,8 @@ h2 { font-size: 16px; margin: 0 0 8px; }
 .filters .caption { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .panel { background: #fff; border: 1px solid var(--line); border-radius: 6px; }
 section.panel { padding: 16px; margin-top: 16px; min-width: 0; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 16px; }
-.tile { padding: 12px 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 16px; }
+.tile { padding: 12px; }
 .tile .value { font-size: 24px; font-weight: 600; }
 .sum { display: flex; align-items: stretch; gap: 8px; margin-bottom: 12px; }
 .sum .tile { flex: 1 1 0; min-width: 0; padding: 4px 8px; }
