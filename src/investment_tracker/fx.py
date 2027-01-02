@@ -1,5 +1,4 @@
 from datetime import date, timedelta
-from functools import cache
 
 import pandas as pd
 import yfinance as yf
@@ -35,22 +34,6 @@ def get_currency(symbol: str) -> str:
             raise FxError(f"Could not determine listing currency for {symbol}.") from exc
         _currency_cache[symbol] = currency.strip()
     return _currency_cache[symbol]
-
-
-@cache
-def current_eur_rate(currency: str) -> float:
-    """Spot EUR per quoted unit for this CLI invocation."""
-    major, scale = quote_unit(currency)
-    if major == "EUR":
-        return scale
-    try:
-        info = yf.Ticker(f"EUR{major}=X").info
-        quote = float(info.get("currentPrice") or info.get("regularMarketPrice"))
-    except Exception as exc:
-        raise FxError(f"Could not fetch current EUR/{major} rate.") from exc
-    if not 0 < quote < float("inf"):
-        raise FxError(f"Invalid current EUR/{major} rate.")
-    return scale / quote
 
 
 def daily_eur_rates(currency: str, days: pd.DatetimeIndex) -> pd.Series:

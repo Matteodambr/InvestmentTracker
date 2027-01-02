@@ -1,0 +1,125 @@
+"""Current holdings and cumulative EUR gains, independent of the output format."""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+from math import fsum
+
+from investment_tracker.config import TaxConfig
+from investment_tracker.models import EnrichedPosition, Transaction
+
+
+@dataclass(frozen=True)
+class Totals:
+    market_value: float | None
+    cost_basis: float | None
+    realized_gain: float | None
+    realized_gain_net: float | None
+    estimated_dividends: float | None
+    estimated_dividends_net: float | None
+    unrealized_gain: float | None
+    unrealized_gain_net: float | None
+    total_gain: float | None
+    total_gain_net: float | None
+    liquidation_value_net: float | None
+
+
+@dataclass(frozen=True)
+class Valuation:
+    as_of: datetime
+    positions: list[EnrichedPosition]
+    realized_by_symbol: dict[str, float | None]
+    dividends_by_year: dict[str, dict[int, float] | None]
+    taxes: TaxConfig
+    totals: Totals
+    issues: list[str]
+    unassigned_symbols: tuple[str, ...]
+
+    @property
+    def status(self) -> str:
+        holdings = [p for p in self.positions if not p.simulated]
+        if holdings and all(p.market_value is None for p in holdings):
+            return "failed"
+        return "partial" if self.issues else "complete"
+
+    @property
+    def simulated(self) -> bool:
+        return any(p.simulated for p in self.positions)
+
+
+def _complete_sum(values: Iterable[float | None]) -> float | None:
+    amounts = list(values)
+    if None in amounts:
+        return None
+    return fsum(amount for amount in amounts if amount is not None)
+
+
+def _after_tax(gain: float | None, rate: float) -> float | None:
+    if gain is None:
+        return None
+    return gain - max(0, gain) * rate
+
+
+def calculate_valuation(
+    *,
+    as_of: datetime,
+    positions: list[EnrichedPosition],
+    transactions: dict[str, list[Transaction]],
+    realized: dict[str, float | None],
+    dividends: dict[str, dict[int, float] | None],
+    taxes: TaxConfig,
+    unassigned_symbols: tuple[str, ...] = (),
+    warnings: tuple[str, ...] = (),
+) -> Valuation:
+    issues = list(warnings)
+    income = {}
+    for symbol, trades in transactions.items():
+        for trade in trades:
+            if trade.fx_issue:
+                issues.append(f"{symbol} {trade.trade_date}: {trade.fx_issue}")
+        by_year = dividends[symbol]
+        income[symbol] = fsum(by_year.values()) if by_year is not None else None
+        if by_year is None:
+            issues.append(f"{symbol}: estimated dividends unavailable.")
+
+    for p in positions:
+        if not p.simulated:
+            p.dividends_received = income[p.symbol]
+            p.realized_capital_gain = realized[p.symbol]
+        issues.extend(f"{p.symbol}: {reason}" for reason in p.valuation_issues)
+        if p.market_value is None and not p.valuation_issues:
+            issues.append(f"{p.symbol}: market value unavailable.")
+
+    market = _complete_sum(p.market_value for p in positions)
+    basis = _complete_sum(p.cost_basis_total for p in positions)
+    unrealized = _complete_sum(p.gain_loss for p in positions)
+    rate = taxes.capital_gains_tax_rate
+    if taxes.offset_losses:
+        unrealized_net = _after_tax(unrealized, rate)
+    else:
+        unrealized_net = _complete_sum(_after_tax(p.gain_loss, rate) for p in positions)
+    liquidation = None
+    if market is not None and unrealized is not None and unrealized_net is not None:
+        liquidation = market - (unrealized - unrealized_net)
+
+    # Realized gains and dividends belong to the full ledger, even after liquidation.
+    sold = _complete_sum(realized.values())
+    sold_net = _complete_sum(_after_tax(gain, rate) for gain in realized.values())
+    gross_income = _complete_sum(income.values())
+    net_income = _after_tax(gross_income, taxes.dividends_tax_rate)
+    totals = Totals(
+        market_value=market,
+        cost_basis=basis,
+        realized_gain=sold,
+        realized_gain_net=sold_net,
+        estimated_dividends=gross_income,
+        estimated_dividends_net=net_income,
+        unrealized_gain=unrealized,
+        unrealized_gain_net=unrealized_net,
+        total_gain=_complete_sum((sold, gross_income, unrealized)),
+        total_gain_net=_complete_sum((sold_net, net_income, unrealized_net)),
+        liquidation_value_net=liquidation,
+    )
+    return Valuation(
+        as_of, positions, realized, dividends, taxes, totals, issues, unassigned_symbols
+    )

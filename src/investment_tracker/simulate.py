@@ -1,17 +1,7 @@
 import math
 
-import yfinance as yf
-
-from investment_tracker.fx import current_eur_rate
 from investment_tracker.models import Position
-
-_CURRENT_PRICE_FIELDS = (
-    "postMarketPrice",
-    "preMarketPrice",
-    "currentPrice",
-    "regularMarketPrice",
-    "navPrice",
-)
+from investment_tracker.quotes import QuoteBook
 
 
 def parse_simulation_spec(spec: str) -> tuple[str, float]:
@@ -35,18 +25,20 @@ def parse_simulation_spec(spec: str) -> tuple[str, float]:
     return symbol, amount
 
 
-def build_simulated_position(symbol: str, amount_eur: float) -> Position:
+def build_simulated_position(symbol: str, amount_eur: float, *, quotes: QuoteBook) -> Position:
     """Build a hypothetical Position by spending `amount_eur` on `symbol` at its current price."""
-    ticker = yf.Ticker(symbol)
-    try:
-        info = ticker.info
-    except Exception as exc:
-        raise ValueError(f"Could not fetch data for '{symbol}': {exc}") from exc
-
-    price = next((info.get(field) for field in _CURRENT_PRICE_FIELDS if info.get(field)), None)
-    if price is None or not math.isfinite(price) or price <= 0:
-        raise ValueError(f"Could not fetch a current price for '{symbol}'")
-
-    price *= current_eur_rate(info.get("currency"))
-    quantity = amount_eur / price
-    return Position(symbol=symbol, quantity=quantity, avg_cost_basis=price, simulated=True)
+    if not math.isfinite(amount_eur) or amount_eur <= 0:
+        raise ValueError("Simulation amount must be finite and positive.")
+    quote = quotes.value(symbol)
+    if quote.price_eur is None:
+        raise ValueError(f"Cannot simulate purchase: {', '.join(quote.issues)}.")
+    quantity = amount_eur / quote.price_eur
+    if not math.isfinite(quantity) or quantity <= 0:
+        raise ValueError("Simulation quantity is outside the supported range.")
+    return Position(
+        symbol=symbol,
+        quantity=quantity,
+        avg_cost_basis=quote.price_eur,
+        simulated=True,
+        listing_currency=quote.currency,
+    )

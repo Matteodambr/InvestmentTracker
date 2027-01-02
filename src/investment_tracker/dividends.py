@@ -15,7 +15,8 @@ from investment_tracker.models import Transaction
 
 
 def _check_splits(
-    symbol: str, series: pd.Series, first_trade: date, applied: tuple[Split, ...]
+    symbol: str, series: pd.Series, first_trade: date, applied: tuple[Split, ...],
+    warnings: list[str],
 ) -> None:
     requested = {s.effective_date: s.ratio for s in applied if s.symbol == symbol}
     for timestamp, ratio in series.items():
@@ -23,18 +24,18 @@ def _check_splits(
         if not first_trade < day <= date.today():
             continue
         if day not in requested:
-            print(
-                f"Warning: {symbol} split on {day} (factor {ratio:g}). "
+            warnings.append(
+                f"{symbol} split on {day} (factor {ratio:g}). "
                 "Assuming the export already reflects it. Verify the lots before "
-                "using --apply-split.",
-                file=sys.stderr,
+                "using --apply-split."
             )
         elif not math.isclose(float(requested[day]), float(ratio), rel_tol=1e-6):
             raise ValueError(f"{symbol}: split factor conflicts with market data on {day}.")
 
 
 def fetch_dividend_estimates(
-    symbol: str, transactions: list[Transaction], *, splits: tuple[Split, ...] = ()
+    symbol: str, transactions: list[Transaction], *, splits: tuple[Split, ...] = (),
+    warnings: list[str],
 ) -> dict[int, float] | None:
     """Estimated gross EUR by ex-date year. None means unavailable, {} means no income."""
     if not transactions:
@@ -49,9 +50,9 @@ def fetch_dividend_estimates(
 
     trades = sorted(transactions, key=lambda t: t.trade_date)
     if split_history is not None:
-        _check_splits(symbol, split_history, date.fromisoformat(trades[0].trade_date), splits)
+        _check_splits(symbol, split_history, date.fromisoformat(trades[0].trade_date), splits, warnings)
     else:
-        print(f"Warning: split history unavailable for {symbol}.", file=sys.stderr)
+        warnings.append(f"Split history unavailable for {symbol}.")
 
     if dividends is None:
         return None
@@ -92,7 +93,7 @@ def fetch_dividend_estimates(
             currency = get_currency(symbol)
             if quote_unit(currency)[1] != 1.0:
                 # The payout may be in major units even when the price is in pence.
-                print(f"Warning: ambiguous dividend units for {symbol}.", file=sys.stderr)
+                warnings.append(f"Ambiguous dividend units for {symbol}.")
                 return None
         rate = eur_rate_on_date(currency, day)
         by_year[ex_date.year] += shares * Decimal(str(amount)) * Decimal(str(rate))

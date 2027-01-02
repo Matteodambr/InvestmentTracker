@@ -226,7 +226,7 @@ __marimo__/
 *.[cC][sS][vV]
 *.[zZ][iI][pP]
 *.pdf
-/*.json
+*.[jJ][sS][oO][nN]
 *.jsonl
 *.sqlite*
 *.db

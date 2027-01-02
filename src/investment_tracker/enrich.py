@@ -2,10 +2,8 @@ import sys
 
 import yfinance as yf
 
-from investment_tracker.fx import current_eur_rate, get_currency
 from investment_tracker.models import EnrichedPosition, Position
-
-_holding_country_cache: dict[str, str | None] = {}
+from investment_tracker.quotes import QuoteBook, positive_price
 
 
 _ASSET_CLASS_LABELS = {
@@ -38,35 +36,16 @@ _SECTOR_LABELS = {
 _NON_EQUITY_SECTOR_LABEL = "Fixed Income / Other"
 
 
-def enrich_positions(positions: list[Position]) -> list[EnrichedPosition]:
+def enrich_positions(positions: list[Position], *, quotes: QuoteBook) -> list[EnrichedPosition]:
     enriched: list[EnrichedPosition] = []
 
     for position in positions:
-        ticker = yf.Ticker(position.symbol)
-        try:
-            info = ticker.info
-        except Exception as exc:
-            print(f"Warning: could not fetch data for {position.symbol}: {exc}", file=sys.stderr)
-            info = {}
-
-        current_price = (
-            info.get("postMarketPrice")
-            or info.get("preMarketPrice")
-            or info.get("currentPrice")
-            or info.get("regularMarketPrice")
-            or info.get("navPrice")
-        )
-        if current_price is None:
-            print(f"Warning: no current price available for {position.symbol}", file=sys.stderr)
-
-        currency = info.get("currency") or get_currency(position.symbol)
-        eur_rate = current_eur_rate(currency)
-        if eur_rate != 1.0 and current_price is not None:
-            current_price *= eur_rate
-
-        target_mean_price = info.get("targetMeanPrice")
-        if target_mean_price is not None:
-            target_mean_price *= eur_rate
+        quote = quotes.value(position.symbol, position.listing_currency)
+        info = quotes.info(position.symbol)
+        target = positive_price(info.get("targetMeanPrice"))
+        target_mean_price = None
+        if target is not None and quote.eur_rate is not None:
+            target_mean_price = positive_price(target * quote.eur_rate)
 
         quote_type = info.get("quoteType", "")
         asset_class = _ASSET_CLASS_LABELS.get(quote_type, quote_type or "Unknown")
@@ -74,24 +53,28 @@ def enrich_positions(positions: list[Position]) -> list[EnrichedPosition]:
         sector = info.get("sector") or "Unknown"
         sector_weightings = None
         country_weightings = None
-        if quote_type in _FUND_QUOTE_TYPES:
+        if quote_type in _FUND_QUOTE_TYPES and quote.price_eur is not None:
+            ticker = yf.Ticker(position.symbol)
             sector_weightings = _fetch_fund_sector_weightings(ticker, position.symbol)
             sector = "Diversified Fund"
-            country_weightings = _fetch_fund_country_weightings(ticker, position.symbol)
+            country_weightings = _fetch_fund_country_weightings(ticker, position.symbol, quotes)
 
         enriched.append(
             EnrichedPosition(
                 position=position,
-                current_price=current_price,
+                current_price=quote.price_eur,
                 sector=sector,
                 industry=info.get("industry") or "Unknown",
                 asset_class=asset_class,
                 sector_weightings=sector_weightings,
                 country_weightings=country_weightings,
                 country=info.get("country") or "Unknown",
-                currency=currency,
+                currency=quote.currency or "Unknown",
                 name=info.get("longName") or info.get("shortName"),
-                eur_conversion_rate=eur_rate,
+                eur_conversion_rate=quote.eur_rate,
+                quote_at=quote.quote_at,
+                fx_at=quote.fx_at,
+                valuation_issues=quote.issues,
                 target_mean_price=target_mean_price,
             )
         )
@@ -121,26 +104,9 @@ def _fetch_fund_sector_weightings(ticker: yf.Ticker, symbol: str) -> dict[str, f
     return weightings
 
 
-def _holding_country(symbol: str) -> str | None:
-    """Country of a single stock, looked up once per symbol and cached.
-
-    The same large-cap names (AAPL, MSFT, NVDA, ...) recur across many funds'
-    top holdings, so caching avoids redundant network calls.
-    """
-    if symbol in _holding_country_cache:
-        return _holding_country_cache[symbol]
-
-    country = None
-    try:
-        country = yf.Ticker(symbol).info.get("country")
-    except Exception as exc:
-        print(f"Warning: could not fetch country for holding {symbol}: {exc}", file=sys.stderr)
-
-    _holding_country_cache[symbol] = country
-    return country
-
-
-def _fetch_fund_country_weightings(ticker: yf.Ticker, symbol: str) -> dict[str, float]:
+def _fetch_fund_country_weightings(
+    ticker: yf.Ticker, symbol: str, quotes: QuoteBook
+) -> dict[str, float]:
     """Approximate a fund's geographic exposure from its top holdings.
 
     yfinance only exposes the ~10 largest constituents, not the full holdings
@@ -158,7 +124,7 @@ def _fetch_fund_country_weightings(ticker: yf.Ticker, symbol: str) -> dict[str, 
         weight = row.get("Holding Percent")
         if not weight:
             continue
-        country = _holding_country(holding_symbol) or "Unknown"
+        country = quotes.info(holding_symbol).get("country") or "Unknown"
         weightings[country] = weightings.get(country, 0.0) + weight
 
     known_weight = sum(weightings.values())

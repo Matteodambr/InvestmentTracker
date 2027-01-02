@@ -51,8 +51,9 @@ shares cannot measure lifetime performance.
 Trades use trade-date FX. Ordinary dividends are gross estimates based on shares
 held immediately before the ex-date and the FX rate on that date. These figures
 do not confirm broker payments or withholding. For market closures, the tracker
-can use a previous close up to five calendar days old. Missing trade FX stops
-the report. Missing dividend data or FX makes income and combined gains unavailable.
+can use a previous close up to five calendar days old. Missing trade FX leaves
+quantities intact and withholds affected costs and gains. Missing dividend data
+or FX makes income and combined gains unavailable.
 
 By default, the tracker assumes exported trades already use current share units.
 Check any reported split against your broker records. If the original quantities
@@ -67,6 +68,37 @@ This doubles earlier buy and sell quantities and halves their unit prices, leavi
 commissions unchanged. Trades on the split date already use the new units. Use
 `0.1` for a one-for-ten reverse split. Repeat the flag for multiple events.
 Applying the same adjustment to corrected lots would double-count the split.
+
+## Valuation quality and private JSON
+
+To print the valuation and save a local JSON report without Chrome, run
+
+```sh
+uv run investment-tracker --no-pdf --json report.json
+```
+
+Running a valuation sends public instrument identifiers to Yahoo for market data.
+The CSV, share counts and report stay local. Keep the JSON private. It contains
+holdings, estimated income, realised gains and an input checksum.
+
+The tracker uses regular-session quotes and FX rates with timestamps up to five
+UTC calendar days before the valuation cutoff. It rejects missing, non-positive,
+undated, future or older observations. This is a freshness limit, not an exchange
+holiday calendar. The cutoff is the time the tracker finished collecting quotes.
+Each observation can be earlier. The CSV does not establish an export timestamp.
+
+| Valuation status | Meaning |
+|---|---|
+| Complete | No detected issues with the current valuation and gain inputs. |
+| Partial | Check the issues. Unavailable amounts appear as `n/a` or JSON `null`. A missing price withholds portfolio value, weights and allocation tables. |
+| Failed | No real open holding could be priced. The CLI exits with an error and skips PDF generation. A fully sold portfolio can still report gains. |
+
+JSON schema `0.1` is provisional. `totals_eur` uses cents for display precision.
+Holding prices, quantities and FX retain extra precision. `quality` identifies
+missing metrics and whether the report can serve as a comparison baseline.
+If the requested JSON path contains a complete, non-simulated report, partial,
+failed and simulated runs write a sibling file such as `report.partial.json`.
+Invalid CSVs stop before report generation.
 
 ## Configuring tax rates
 

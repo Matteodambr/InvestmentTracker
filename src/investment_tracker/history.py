@@ -1,6 +1,7 @@
 import sys
 from datetime import date, timedelta
 from decimal import Decimal
+from math import isfinite
 
 import pandas as pd
 import yfinance as yf
@@ -45,6 +46,7 @@ def build_portfolio_history(
     rates_by_currency: dict[str, pd.Series] = {}
 
     shares_by_symbol = _daily_shares_by_symbol(transactions_by_symbol, date_index)
+    invested_capital, daily_delta = _invested_capital_series(transactions_by_symbol, date_index)
 
     portfolio_value = pd.Series(0.0, index=date_index)
     asset_class_value = pd.DataFrame(0.0, index=date_index, columns=[])
@@ -66,10 +68,6 @@ def build_portfolio_history(
         if asset_class not in asset_class_value.columns:
             asset_class_value[asset_class] = 0.0
         asset_class_value[asset_class] += symbol_value
-
-    invested_capital, daily_delta = _invested_capital_series(
-        transactions_by_symbol, date_index
-    )
 
     history_df = pd.DataFrame(
         {"portfolio_value": portfolio_value, "invested_capital": invested_capital},
@@ -176,16 +174,21 @@ def _invested_capital_series(
 ) -> tuple[pd.Series, pd.Series]:
     """Returns (cumulative invested_capital, daily net cash-flow delta)."""
     daily_delta = pd.Series(0.0, index=date_index)
-    for transactions in transactions_by_symbol.values():
+    for symbol, transactions in transactions_by_symbol.items():
         for txn in transactions:
             ts = pd.Timestamp(_parse_trade_date(txn.trade_date))
             if ts not in daily_delta.index:
-                continue
+                raise ValueError(f"trade date outside valuation period for {symbol}")
+            if txn.price_eur is None or txn.commission_eur is None:
+                reason = txn.fx_issue or "Missing EUR price or commission."
+                raise ValueError(f"cash flow unavailable for {symbol} on {ts.date()}: {reason}")
             cash_flow = txn.quantity * txn.price_eur
             if txn.txn_type == "BUY":
                 cash_flow += txn.commission_eur
             else:
                 cash_flow = -(cash_flow - txn.commission_eur)
+            if not isfinite(cash_flow):
+                raise ValueError(f"invalid EUR cash flow for {symbol} on {ts.date()}")
             daily_delta.loc[ts] += cash_flow
     return daily_delta.cumsum(), daily_delta
 
