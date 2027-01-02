@@ -41,6 +41,8 @@ class EnrichedPosition:
     quote_at: datetime | None = None
     fx_at: datetime | None = None
     valuation_issues: tuple[str, ...] = ()
+    isin: str | None = None
+    exchange: str | None = None
 
     @property
     def symbol(self) -> str:
@@ -77,6 +79,12 @@ class EnrichedPosition:
         if not self.cost_basis_total or self.gain_loss is None:
             return None
         return (self.gain_loss / self.cost_basis_total) * 100
+
+    @property
+    def target_change_pct(self) -> float | None:
+        if self.target_mean_price is None or not self.current_price:
+            return None
+        return (self.target_mean_price / self.current_price - 1) * 100
 
     def dividends_net_of_tax(self, dividends_tax_rate: float) -> float | None:
         if self.dividends_received is None:

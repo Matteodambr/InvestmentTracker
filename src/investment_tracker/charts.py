@@ -53,11 +53,11 @@ def build_portfolio_value_chart(history_df: pd.DataFrame) -> go.Figure:
         go.Scatter(
             x=history_df.index,
             y=history_df["invested_capital"],
-            name="Invested capital",
+            name="Net purchases",
             legendrank=20,
             mode="lines",
             line=dict(color=_INVESTED_CAPITAL_COLOR, width=2, dash="dash"),
-            hovertemplate="%{y:,.0f} €<extra>Invested capital</extra>",
+            hovertemplate="%{y:,.0f} €<extra>Net purchases</extra>",
         )
     )
     fig.add_trace(
@@ -82,7 +82,7 @@ def build_portfolio_value_chart(history_df: pd.DataFrame) -> go.Figure:
                 y=history_df[column],
                 name=display_name,
                 mode="lines",
-                connectgaps=True,
+                connectgaps=False,
                 line=dict(color=_CATEGORICAL[i + 1], width=1.8),
                 hovertemplate="%{y:,.0f} €<extra>" + display_name + "</extra>",
             )
@@ -97,10 +97,7 @@ def build_portfolio_value_chart(history_df: pd.DataFrame) -> go.Figure:
     return fig
 
 
-def build_asset_allocation_over_time_chart(asset_class_history_df: pd.DataFrame) -> go.Figure:
-    totals = asset_class_history_df.sum(axis=1)
-    normalized = asset_class_history_df.div(totals.where(totals > 0), axis=0) * 100
-
+def build_asset_allocation_over_time_chart(normalized: pd.DataFrame) -> go.Figure:
     fig = go.Figure()
     for i, column in enumerate(normalized.columns):
         fig.add_trace(

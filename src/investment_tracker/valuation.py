@@ -23,6 +23,18 @@ class Totals:
     total_gain_net: float | None
     liquidation_value_net: float | None
 
+    @property
+    def unrealized_pct(self) -> float | None:
+        if self.unrealized_gain is None or not self.cost_basis:
+            return None
+        return self.unrealized_gain / self.cost_basis * 100
+
+    @property
+    def unrealized_net_pct(self) -> float | None:
+        if self.unrealized_gain_net is None or not self.cost_basis:
+            return None
+        return self.unrealized_gain_net / self.cost_basis * 100
+
 
 @dataclass(frozen=True)
 class Valuation:

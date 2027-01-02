@@ -93,12 +93,25 @@ Each observation can be earlier. The CSV does not establish an export timestamp.
 | Partial | Check the issues. Unavailable amounts appear as `n/a` or JSON `null`. A missing price withholds portfolio value, weights and allocation tables. |
 | Failed | No real open holding could be priced. The CLI exits with an error and skips PDF generation. A fully sold portfolio can still report gains. |
 
-JSON schema `0.1` is provisional. `totals_eur` uses cents for display precision.
-Holding prices, quantities and FX retain extra precision. `quality` identifies
-missing metrics and whether the report can serve as a comparison baseline.
-If the requested JSON path contains a complete, non-simulated report, partial,
-failed and simulated runs write a sibling file such as `report.partial.json`.
-Invalid CSVs stop before report generation.
+PDF and JSON reports include daily history by default. Use `--no-history` to skip
+historical charts and benchmarks. A terminal-only run skips these requests.
+Use `--portfolio-alias NAME` to distinguish portfolios. The default is `default`.
+
+```sh
+uv run investment-tracker --no-pdf --json report.json --portfolio-alias personal
+uv run investment-tracker --no-pdf --json current.json --no-history
+```
+
+The [version 1.0 report format](docs/report-schema.md) includes transactions,
+allocations, quote and FX timestamps, daily values and data quality. The overall
+report can be partial even when every holding has a price. Check
+`quality.valuation_status` and `history.status` separately. For instance, a
+matched benchmark investment can run out of money when sales exceed its value.
+
+An eligible report is protected from incomplete or simulated replacements. The
+CLI writes those to sibling files such as `report.partial.json`. A shorter
+valuation-only run similarly preserves an eligible report with history.
+Use a different path for another alias. Invalid CSVs stop before report generation.
 
 ## Configuring tax rates
 

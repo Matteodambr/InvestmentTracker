@@ -1,3 +1,6 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import pandas as pd
@@ -11,8 +14,25 @@ class FxError(ValueError):
 MAX_LOOKBACK = timedelta(days=5)
 # Yahoo's unit codes are case-sensitive. GBP and GBp differ by a factor of 100.
 _MINOR_UNITS = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ILA": "ILS", "ILa": "ILS"}
-_currency_cache: dict[str, str] = {}
-_historical_rate_cache: dict[tuple[str, str], float] = {}
+
+
+@dataclass
+class _FxCache:
+    currencies: dict[str, str] = field(default_factory=dict)
+    rates: dict[tuple[str, str], float] = field(default_factory=dict)
+
+
+_cache: ContextVar[_FxCache | None] = ContextVar("report_fx", default=None)
+
+
+@contextmanager
+def report_fx_cache():
+    """Keep conversions local to one build, including when reports run concurrently."""
+    token = _cache.set(_FxCache())
+    try:
+        yield
+    finally:
+        _cache.reset(token)
 
 
 def quote_unit(currency: str) -> tuple[str, float]:
@@ -26,14 +46,15 @@ def quote_unit(currency: str) -> tuple[str, float]:
 
 
 def get_currency(symbol: str) -> str:
-    if symbol not in _currency_cache:
+    currencies = (_cache.get() or _FxCache()).currencies
+    if symbol not in currencies:
         try:
             currency = yf.Ticker(symbol).info.get("currency")
             quote_unit(currency)
         except Exception as exc:
             raise FxError(f"Could not determine listing currency for {symbol}.") from exc
-        _currency_cache[symbol] = currency.strip()
-    return _currency_cache[symbol]
+        currencies[symbol] = currency.strip()
+    return currencies[symbol]
 
 
 def daily_eur_rates(currency: str, days: pd.DatetimeIndex) -> pd.Series:
@@ -65,7 +86,8 @@ def daily_eur_rates(currency: str, days: pd.DatetimeIndex) -> pd.Series:
 def eur_rate_on_date(currency: str, trade_date: str) -> float:
     """EUR per listing unit on or up to five calendar days before YYYYMMDD."""
     key = (currency, trade_date)
-    if key not in _historical_rate_cache:
+    rates = (_cache.get() or _FxCache()).rates
+    if key not in rates:
         try:
             if len(trade_date) != 8 or not trade_date.isdigit():
                 raise ValueError
@@ -75,5 +97,5 @@ def eur_rate_on_date(currency: str, trade_date: str) -> float:
         rate = float(daily_eur_rates(currency, pd.DatetimeIndex([day])).iloc[0])
         if not 0 < rate < float("inf"):
             raise FxError(f"No usable EUR conversion for {currency} as of {day}.")
-        _historical_rate_cache[key] = rate
-    return _historical_rate_cache[key]
+        rates[key] = rate
+    return rates[key]

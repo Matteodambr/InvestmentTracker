@@ -1,0 +1,83 @@
+# InvestmentTracker report format 1.0
+
+The CLI and Python callers consume the same report. Use
+`investment_tracker.engine.build_report(raw_csv_bytes, taxes=tax_config)`
+to calculate it without starting a browser or printing tables. Pass the result
+to `investment_tracker.json_report.snapshot` to obtain the JSON fields.
+The report contains private transactions. Keep it outside version control.
+
+## Identity and time
+
+| Field | Meaning |
+| --- | --- |
+| `format` | Always `investment-tracker` |
+| `schema_version` | String `1.0`. Readers should reject unknown major versions and tolerate extra fields within a major version. |
+| `calculation_version` | Version of the financial definitions, independent of the installed `tracker_version` |
+| `portfolio_alias`, `input_sha256` | Local portfolio label and checksum of the original CSV bytes |
+| `base_currency`, `report_timezone` | EUR and Europe/Rome |
+| `input_read_at`, `valuation_at`, `generated_at` | UTC timestamps for reading the input, freezing the spot observations and completing the report |
+| `exported_at` | Null when the source provides no export timestamp |
+| `last_trade_date` | Last real trade in the export, as an ISO calendar date |
+
+Amounts are in euros unless identified otherwise. `totals_eur` rounds to two
+decimal places after aggregation. Keep the extra precision of individual prices
+and quantities when reconciling. Fields ending in `_pct` are percentage points
+on a 0–100 scale for weights. Tax rates and split ratios are multipliers.
+A null amount indicates that it cannot be determined. Zero is a known value.
+
+## Valuation and ledger
+
+- `holdings` lists open positions. Each row has a Yahoo symbol, exchange,
+  optional ISIN, quantity, EUR price and cost, market value, gain, weight,
+  target, income estimate and source timestamps. `instrument_id` falls back
+  to a listing-specific `yahoo:` identifier when the ISIN is unknown. A null
+  `fx_at` is expected for an EUR quote.
+- `transactions` includes closed holdings. Each row has a symbol, trade date,
+  BUY or SELL type, positive quantity, EUR unit price, commission and any FX
+  issue. Applied splits change earlier share units and prices.
+  `applied_splits` records the effective dates and exact decimal factors as strings.
+- `realized_gain_eur_by_symbol` and `estimated_dividends_eur_by_symbol_and_year`
+  include closed positions. Income is grouped by ex-date year. An empty map
+  means no estimated income for the symbol. A null entry means unavailable.
+- `totals_eur` separates current holdings value, open cost basis, realised and
+  unrealised gains, estimated dividends, combined gains and net liquidation
+  value. Net figures use `tax_assumptions`. `unrealized_pct` and
+  `unrealized_net_pct` use the open cost basis.
+- `allocations` groups market value and weight by sector, asset class, country
+  and listing currency. Unidentified exposure is shown as Unknown. The entire
+  breakdown is null without a valid denominator and empty for a closed portfolio.
+- `simulated` identifies a scenario. Its hypothetical rows affect current
+  holdings and allocations only. The ledger, history and period exclude them.
+
+## History and period
+
+`history.status` is `complete`, `partial`, `unavailable` or `not_requested`.
+`history.daily` is null if history is unavailable or omitted. Otherwise it
+contains one row per calendar day from the first trade to the valuation date.
+Rows include holdings value, daily and cumulative net purchases, asset class
+values and weights, and matched benchmark values. Earlier valuations use
+split-adjusted closes without dividend adjustments and historical FX. The last
+row uses the real holdings and quotes frozen for the current valuation.
+
+For each fund in `history.benchmarks`, simulated trades use the portfolio's
+net purchases at the next available adjusted close. Market gaps are null.
+A sale requiring borrowing makes that comparison unavailable. These series
+are hypothetical values in EUR, not percentage returns.
+
+`period` covers the entire available history, starting immediately before the
+first purchase. Gain equals ending holdings value minus net purchases plus
+estimated income. The period is null without history. Percentage returns
+remain null until their methods and data requirements are supported.
+`fund_charges.status` is currently `not_calculated`.
+
+## Quality and compatibility
+
+`quality.status` covers all requested components. `quality.valuation_status`
+covers current pricing and accounting. Check `issues`, `unavailable_metrics`
+and `unassigned_symbols` before using totals. A failed valuation means no real
+open holding could be priced. A partial report retains usable figures.
+Only complete, non-simulated reports have `baseline_eligible` set to true.
+
+Use the same alias, calculation definitions and compatible coverage when
+comparing reports. Provisional 0.1 files are recognised for output protection
+under the default alias. They contain no daily history.

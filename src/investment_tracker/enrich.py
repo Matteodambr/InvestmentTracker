@@ -2,6 +2,7 @@ import sys
 
 import yfinance as yf
 
+from investment_tracker.allocation import fund_weight
 from investment_tracker.models import EnrichedPosition, Position
 from investment_tracker.quotes import QuoteBook, positive_price
 
@@ -33,8 +34,6 @@ _SECTOR_LABELS = {
     "healthcare": "Healthcare",
 }
 
-_NON_EQUITY_SECTOR_LABEL = "Fixed Income / Other"
-
 
 def enrich_positions(positions: list[Position], *, quotes: QuoteBook) -> list[EnrichedPosition]:
     enriched: list[EnrichedPosition] = []
@@ -56,7 +55,7 @@ def enrich_positions(positions: list[Position], *, quotes: QuoteBook) -> list[En
         if quote_type in _FUND_QUOTE_TYPES and quote.price_eur is not None:
             ticker = yf.Ticker(position.symbol)
             sector_weightings = _fetch_fund_sector_weightings(ticker, position.symbol)
-            sector = "Diversified Fund"
+            sector = "Unknown"
             country_weightings = _fetch_fund_country_weightings(ticker, position.symbol, quotes)
 
         enriched.append(
@@ -70,6 +69,8 @@ def enrich_positions(positions: list[Position], *, quotes: QuoteBook) -> list[En
                 country_weightings=country_weightings,
                 country=info.get("country") or "Unknown",
                 currency=quote.currency or "Unknown",
+                exchange=info.get("exchange") or None,
+                isin=info.get("isin") or None,
                 name=info.get("longName") or info.get("shortName"),
                 eur_conversion_rate=quote.eur_rate,
                 quote_at=quote.quote_at,
@@ -89,19 +90,13 @@ def _fetch_fund_sector_weightings(ticker: yf.Ticker, symbol: str) -> dict[str, f
         print(f"Warning: could not fetch sector breakdown for {symbol}: {exc}", file=sys.stderr)
         return {}
 
-    weightings = {
+    if not isinstance(raw_weightings, dict):
+        return {}
+    return {
         _SECTOR_LABELS.get(key, key): weight
-        for key, weight in raw_weightings.items()
-        if weight
+        for key, raw in raw_weightings.items()
+        if (weight := fund_weight(raw)) is not None
     }
-
-    equity_weight = sum(weightings.values())
-    if equity_weight < 1.0:
-        weightings[_NON_EQUITY_SECTOR_LABEL] = weightings.get(_NON_EQUITY_SECTOR_LABEL, 0.0) + (
-            1.0 - equity_weight
-        )
-
-    return weightings
 
 
 def _fetch_fund_country_weightings(
@@ -119,16 +114,15 @@ def _fetch_fund_country_weightings(
         print(f"Warning: could not fetch top holdings for {symbol}: {exc}", file=sys.stderr)
         return {}
 
+    if top_holdings is None:
+        return {}
     weightings: dict[str, float] = {}
     for holding_symbol, row in top_holdings.iterrows():
-        weight = row.get("Holding Percent")
-        if not weight:
+        weight = fund_weight(row.get("Holding Percent"))
+        if weight is None:
             continue
-        country = quotes.info(holding_symbol).get("country") or "Unknown"
+        country = quotes.info(holding_symbol).get("country")
+        if not isinstance(country, str) or not country.strip():
+            continue
         weightings[country] = weightings.get(country, 0.0) + weight
-
-    known_weight = sum(weightings.values())
-    if known_weight < 1.0:
-        weightings["Unknown"] = weightings.get("Unknown", 0.0) + (1.0 - known_weight)
-
     return weightings

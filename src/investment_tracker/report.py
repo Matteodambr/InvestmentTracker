@@ -2,7 +2,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
@@ -11,7 +10,8 @@ from rich.console import Console
 from rich.table import Table
 
 from investment_tracker import charts
-from investment_tracker.models import EnrichedPosition
+from investment_tracker.allocation import AllocationRow
+from investment_tracker.engine import PortfolioReport, REPORT_ZONE
 from investment_tracker.valuation import Valuation
 
 _CHROME_CANDIDATES = (
@@ -80,40 +80,30 @@ def _fmt_symbol(symbol: str, name: str | None) -> str:
     return f"{symbol} ({name})"
 
 
-def render_report(
-    report: Valuation,
-    pdf_path: Path | None = None,
-    history_df: pd.DataFrame | None = None,
-    asset_class_history_df: pd.DataFrame | None = None,
-) -> None:
+def render_report(result: PortfolioReport, pdf_path: Path | None = None) -> None:
+    report = result.valuation
     console = Console(record=pdf_path is not None, width=200 if pdf_path is not None else None)
-    positions = report.positions
-    total_value = report.totals.market_value
-    console.print(f"EUR valuation · {report.as_of:%Y-%m-%d %H:%M UTC} · {report.status.upper()}")
+    cutoff = report.as_of.astimezone(REPORT_ZONE)
+    console.print(f"EUR valuation · {cutoff:%Y-%m-%d %H:%M %Z} · {result.status.upper()}")
     if report.unassigned_symbols:
         console.print(f"Excluded {len(report.unassigned_symbols)} symbol row(s) without a transaction.")
-    for issue in dict.fromkeys(report.issues):
+    for issue in result.issues:
         console.print(f"Warning: {issue}", style="yellow", markup=False)
-    if total_value is None:
+    if report.totals.market_value is None:
         console.print("Market value, weights and allocations unavailable due to incomplete pricing.")
     _render_positions_table(console, report)
     if report.simulated:
         console.print("[yellow]† Simulated purchase. The original transaction history is unchanged.[/yellow]")
 
     html = console.export_html(inline_styles=True) if pdf_path is not None else None
-    allocation_tables = []
-    if total_value is not None and positions:
-        allocation_tables = [
-            _build_sector_allocation_table(positions, total_value),
-            _build_allocation_table(positions, total_value, "asset_class", "Asset Class Allocation"),
-            _build_allocation_table(
-                positions, total_value, "country", "Geographic Allocation",
-                weightings_attr="country_weightings",
-            ),
-            _build_allocation_table(positions, total_value, "currency", "Currency Allocation"),
-        ]
     allocation_html = []
-    for table in allocation_tables:
+    for key, title in (
+        ("sector", "Sector Allocation"), ("asset_class", "Asset Class Allocation"),
+        ("country", "Geographic Allocation"), ("currency", "Currency Allocation"),
+    ):
+        if not result.allocations:
+            break
+        table = _build_allocation_table(result.allocations[key], title)
         console.print()
         console.print(table)
         if html is not None:
@@ -125,7 +115,7 @@ def render_report(
         chart_income = None
         if report.totals.estimated_dividends is not None:
             chart_income = {k: v for k, v in report.dividends_by_year.items() if v}
-        figures = _build_figures(history_df, asset_class_history_df, chart_income)
+        figures = _build_figures(result.history.daily, result.history.asset_weights, chart_income)
         sections = ""
         if allocation_html:
             sector, asset_class, geographic, currency = allocation_html
@@ -142,14 +132,14 @@ def render_report(
 
 def _build_figures(
     history_df: pd.DataFrame | None,
-    asset_class_history_df: pd.DataFrame | None,
+    asset_weights: pd.DataFrame | None,
     dividends_by_symbol_by_year: dict[str, dict[int, float]] | None,
 ) -> list[go.Figure]:
     figures: list[go.Figure] = []
     if history_df is not None and not history_df.empty:
         figures.append(charts.build_portfolio_value_chart(history_df))
-    if asset_class_history_df is not None and not asset_class_history_df.empty:
-        figures.append(charts.build_asset_allocation_over_time_chart(asset_class_history_df))
+    if asset_weights is not None and not asset_weights.empty:
+        figures.append(charts.build_asset_allocation_over_time_chart(asset_weights))
     if dividends_by_symbol_by_year and any(dividends_by_symbol_by_year.values()):
         figures.append(charts.build_dividend_income_chart(dividends_by_symbol_by_year))
     return figures
@@ -219,11 +209,7 @@ def _render_positions_table(console: Console, report: Valuation) -> None:
             target_text = "-"
         else:
             target_style = _gain_loss_style(p.target_mean_price - p.current_price)
-            target_pct = (
-                (p.target_mean_price - p.current_price) / p.current_price * 100
-                if p.current_price
-                else None
-            )
+            target_pct = p.target_change_pct
             target_text = (
                 f"[{target_style}]{_fmt_money(p.target_mean_price)} "
                 f"({_fmt_pct(target_pct)})[/{target_style}]"
@@ -262,7 +248,7 @@ def _render_positions_table(console: Console, report: Valuation) -> None:
     table.add_section()
     _add_summary_row(
         table, "Unrealized (capital gain)", gain_loss=totals.unrealized_gain,
-        gain_loss_pct=_basis_pct(totals.unrealized_gain, totals.cost_basis),
+        gain_loss_pct=totals.unrealized_pct,
     )
     _add_summary_row(
         table,
@@ -270,7 +256,7 @@ def _render_positions_table(console: Console, report: Valuation) -> None:
         market_value=totals.liquidation_value_net,
         market_value_suffix=" [blue]*[/blue]",
         gain_loss=totals.unrealized_gain_net,
-        gain_loss_pct=_basis_pct(totals.unrealized_gain_net, totals.cost_basis),
+        gain_loss_pct=totals.unrealized_net_pct,
         market_value_style="blue",
         show_market_value=True,
     )
@@ -287,10 +273,6 @@ def _render_positions_table(console: Console, report: Valuation) -> None:
     )
     table.caption_justify = "left"
     console.print(table)
-
-
-def _basis_pct(gain: float | None, basis: float | None) -> float | None:
-    return gain / basis * 100 if gain is not None and basis else None
 
 
 def _add_summary_row(
@@ -330,52 +312,11 @@ def _add_summary_row(
     )
 
 
-def _build_sector_allocation_table(
-    positions: list[EnrichedPosition], total_value: float
-) -> Table:
-    grouped: dict[str, float] = defaultdict(float)
-    for p in positions:
-        if p.sector_weightings:
-            for sector, weight in p.sector_weightings.items():
-                grouped[sector] += p.market_value * weight
-        else:
-            grouped[p.sector] += p.market_value
-
-    table = Table(title="Sector Allocation")
-    table.add_column("Category")
-    table.add_column("Market Value", justify="right")
-    table.add_column("Weight", justify="right")
-
-    for category, value in sorted(grouped.items(), key=lambda item: item[1], reverse=True):
-        weight = (value / total_value * 100) if total_value else 0.0
-        table.add_row(category, _fmt_money(value), f"{weight:.2f}%")
-
-    return table
-
-
-def _build_allocation_table(
-    positions: list[EnrichedPosition],
-    total_value: float,
-    group_attr: str,
-    title: str,
-    weightings_attr: str | None = None,
-) -> Table:
-    grouped: dict[str, float] = defaultdict(float)
-    for p in positions:
-        weightings = getattr(p, weightings_attr, None) if weightings_attr else None
-        if weightings:
-            for category, weight in weightings.items():
-                grouped[category] += p.market_value * weight
-        else:
-            grouped[getattr(p, group_attr)] += p.market_value
-
+def _build_allocation_table(rows: list[AllocationRow], title: str) -> Table:
     table = Table(title=title)
     table.add_column("Category")
     table.add_column("Market Value", justify="right")
     table.add_column("Weight", justify="right")
-
-    for category, value in sorted(grouped.items(), key=lambda item: item[1], reverse=True):
-        weight = (value / total_value * 100) if total_value else 0.0
-        table.add_row(category, _fmt_money(value), f"{weight:.2f}%")
-
+    for row in rows:
+        table.add_row(row.category, _fmt_money(row.market_value_eur), f"{row.weight_pct:.2f}%")
     return table
