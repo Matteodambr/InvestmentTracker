@@ -103,7 +103,8 @@ def snapshot(result: PortfolioReport) -> dict:
         },
         "simulated": report.simulated,
         "applied_splits": [
-            {"symbol": s.symbol, "effective_date": s.effective_date.isoformat(), "ratio": str(s.ratio)}
+            {"symbol": s.symbol, "effective_date": s.effective_date.isoformat(), "ratio": str(s.ratio),
+             "detected": s in result.detected_splits}
             for s in result.splits
         ],
         "tax_assumptions": asdict(report.taxes),

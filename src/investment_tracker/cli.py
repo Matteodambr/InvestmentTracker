@@ -52,8 +52,8 @@ def main() -> None:
         action="append",
         default=[],
         metavar="SYMBOL:YYYYMMDD:RATIO",
-        help="Adjust original trades before a split date by new shares per old share. "
-        "Only for exports not already adjusted. Repeat for multiple splits.",
+        help="Settle a split that could not be detected: new shares per old share, "
+        "or 1 to leave trades unchanged. Repeat for multiple splits.",
     )
     parser.add_argument(
         "--json", type=Path, metavar="PATH",
@@ -122,7 +122,7 @@ def _build(
     splits = tuple(dict.fromkeys(
         parse_split_spec(spec) for spec in (*load_saved_splits(default_home(), alias), *args.apply_split)
     ))
-    export = receive_export(_find_input(args, store, alias), store, alias=alias, splits=splits)
+    export = receive_export(_find_input(args, store, alias), store, market, alias=alias, splits=splits)
     report = build_report(
         export.raw,
         taxes=load_tax_config(),

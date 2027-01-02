@@ -1,12 +1,13 @@
 """Accept a portfolio export only after the whole file has been validated."""
 
 import hashlib
-import io
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from investment_tracker.importer import PortfolioImportError, Split, parse_portfolio
+from investment_tracker.importer import PortfolioImportError, Split
+from investment_tracker.market import MarketData, market_session
+from investment_tracker.splits import adjust_portfolio
 from investment_tracker.store import Store
 
 _DOWNLOAD_SUFFIXES = (".crdownload", ".part", ".download")
@@ -43,14 +44,13 @@ def last_valid_export(store: Store, alias: str) -> str:
 
 
 def receive_export(
-    path: Path, store: Store, *, alias: str, splits: tuple[Split, ...] = ()
+    path: Path, store: Store, market: MarketData, *, alias: str, splits: tuple[Split, ...] = ()
 ) -> ReceivedExport:
     """Validate the original bytes, then keep a private copy. A bad file changes nothing."""
     try:
         raw = _read_finished(path)
-        with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8-sig", newline="") as source:
-            if not parse_portfolio(source, splits=splits).trades:
-                raise PortfolioImportError("No transactions found in the portfolio file.")
+        with market_session(market):
+            adjust_portfolio(raw, splits)
     except PortfolioImportError as exc:
         raise PortfolioImportError(f"{exc}{last_valid_export(store, alias)}") from None
     export, new = store.record_export(alias, hashlib.sha256(raw).hexdigest(), raw)

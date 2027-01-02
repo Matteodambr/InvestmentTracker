@@ -108,6 +108,8 @@ def render_report(result: PortfolioReport, pdf_path: Path | None = None) -> None
     console.print(freshness_line(result.freshness), style="dim", markup=False)
     if report.unassigned_symbols:
         console.print(f"Excluded {len(report.unassigned_symbols)} symbol row(s) without a transaction.")
+    for notice in result.notices:
+        console.print(notice, markup=False)
     for issue in result.issues:
         console.print(f"Warning: {issue}", style="yellow", markup=False)
     if report.totals.market_value is None:

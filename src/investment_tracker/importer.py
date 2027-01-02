@@ -153,7 +153,7 @@ def _normalize_splits(trades: list[Trade], splits: tuple[Split, ...]) -> None:
         trades[index] = replace(trade, quantity=quantity, price=price)
 
 
-def _validate_trades(trades: list[Trade]) -> None:
+def _check_order(trades: list[Trade]) -> None:
     # The export's quote time is not a trade execution time. File order cannot
     # resolve mixed buys and sells on a single date.
     first_on_day: dict[tuple[str, date], Trade] = {}
@@ -164,8 +164,11 @@ def _validate_trades(trades: list[Trade]) -> None:
                 f"Lines {first.line} and {trade.line}: ambiguous same-day BUY and SELL order."
             )
 
+
+def check_balances(portfolio: PortfolioImport) -> None:
+    """Reject oversells. Share units must be consistent first."""
     balances: dict[str, Decimal] = {}
-    for trade in trades:
+    for trade in portfolio.trades:
         delta = trade.quantity if trade.txn_type == "BUY" else -trade.quantity
         balance = balances.get(trade.symbol, Decimal(0)) + delta
         if balance < 0:
@@ -176,8 +179,21 @@ def _validate_trades(trades: list[Trade]) -> None:
         balances[trade.symbol] = balance
 
 
+def apply_splits(portfolio: PortfolioImport, splits: tuple[Split, ...]) -> PortfolioImport:
+    trades = list(portfolio.trades)
+    _normalize_splits(trades, splits)
+    return replace(portfolio, trades=tuple(trades))
+
+
 def parse_portfolio(source: TextIO, *, splits: tuple[Split, ...] = ()) -> PortfolioImport:
-    """Validate the entire export before making any trades available to callers."""
+    """Validate the entire export, adjusting only for the given splits."""
+    portfolio = apply_splits(read_portfolio(source), splits)
+    check_balances(portfolio)
+    return portfolio
+
+
+def read_portfolio(source: TextIO) -> PortfolioImport:
+    """Validate every row and the trade order, in the share units of the export."""
     reader = csv.reader(source, strict=True)
     trades = []
     unassigned = []
@@ -213,6 +229,5 @@ def parse_portfolio(source: TextIO, *, splits: tuple[Split, ...] = ()) -> Portfo
     if not trades and not unassigned:
         raise PortfolioImportError("The CSV contains no portfolio rows.")
     trades.sort(key=lambda t: t.trade_date)
-    _normalize_splits(trades, splits)
-    _validate_trades(trades)
+    _check_order(trades)
     return PortfolioImport(tuple(trades), tuple(unassigned))

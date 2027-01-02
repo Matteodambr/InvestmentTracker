@@ -32,7 +32,8 @@ uv run investment-tracker --dashboard
 ## Importing transactions
 
 Use a UTF-8 Yahoo CSV with unique headers and the same number of columns on each row.
-The tracker validates the entire export before requesting market data.
+The tracker validates every row before requesting market data. Share balances are
+checked once any stock splits are known.
 
 - Each trade needs a Symbol, Trade Date (`YYYYMMDD`), Purchase Price, Quantity and
   Transaction Type (`BUY` or `SELL`). Use positive prices and quantities for both sides.
@@ -61,23 +62,28 @@ can use a previous close up to five calendar days old. Missing trade FX leaves
 quantities intact and withholds affected costs and gains. Missing dividend data
 or FX makes income and combined gains unavailable.
 
-By default, the tracker assumes exported trades already use current share units.
-Check any reported split against your broker records. If the original quantities
-and prices still need adjustment, supply the effective date and new shares per old
-share. For example, for a two-for-one split in a fictional holding, run
+Stock splits are handled automatically. Yahoo's closes use today's share units, so a
+trade recorded in older units differs from that day's close by the split ratio. The
+tracker compares every trade made before a split, works out which splits the export
+does not reflect, and applies them to the earlier buys and sells. The report names each
+adjustment. The CSV is never changed.
+
+The tracker adjusts nothing and asks you to decide if
+
+- earlier trades disagree with each other, or their prices match neither share unit
+- the ratio is smaller than 5-for-4, which a normal trading day can resemble
+- the ratio is unusual, such as 1.281. Yahoo also lists spin-offs this way, and those
+  leave the number of shares unchanged
+- Yahoo has listed the split but not yet adjusted its earlier prices.
+
+Check your broker records, then give the effective date and new shares per old share.
+Use `1` to leave the trades as they are.
 
 ```sh
 uv run investment-tracker --no-pdf --apply-split ACME:20240603:2
 ```
 
-This doubles earlier buy and sell quantities and halves their unit prices, leaving
-commissions unchanged. Trades on the split date already use the new units. Use
-`0.1` for a one-for-ten reverse split. Repeat the flag for multiple events.
-Applying the same adjustment to corrected lots would double-count the split.
-
-The tracker compares earlier trade prices with split-adjusted closes. It stays silent
-if the export already reflects the split, names the option to add if it does not, and
-asks you to check if the prices settle neither. To keep a confirmed split, create
+Your choice takes precedence over detection. To keep it, create
 `~/.local/share/investment-tracker/portfolios.toml` with a table for each portfolio alias:
 
 ```toml

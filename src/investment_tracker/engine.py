@@ -1,7 +1,6 @@
 """One report per import, with no dependency on terminal, browser or export code."""
 
 import hashlib
-import io
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from functools import cached_property
@@ -18,7 +17,7 @@ from investment_tracker.dividends import fetch_dividend_estimates
 from investment_tracker.enrich import asset_class, enrich_positions
 from investment_tracker.fx import FxError
 from investment_tracker.history import HistoryData, HistoryUnavailable, build_portfolio_history
-from investment_tracker.importer import Split, parse_portfolio
+from investment_tracker.importer import Split
 from investment_tracker.market import MarketData, current_market, market_session
 from investment_tracker.models import Transaction
 from investment_tracker.performance import (
@@ -28,6 +27,7 @@ from investment_tracker.performance import (
 from investment_tracker.portfolio import build_positions_and_transactions
 from investment_tracker.quotes import QuoteBook
 from investment_tracker.simulate import build_simulated_position
+from investment_tracker.splits import adjust_portfolio
 from investment_tracker.valuation import Valuation, calculate_valuation
 
 REPORT_ZONE = ZoneInfo("Europe/Rome")
@@ -107,6 +107,8 @@ class PortfolioReport:
     charges: ChargeSummary
     rates: dict[str, list[FundRate]]
     instruments: dict[str, Instrument]
+    detected_splits: tuple[Split, ...]
+    notices: tuple[str, ...]  # automatic adjustments, which do not affect quality
 
     @property
     def status(self) -> str:
@@ -260,18 +262,16 @@ def _build(
     if not alias.strip():
         raise ValueError("Portfolio alias cannot be blank.")
     read_at = datetime.now(UTC)
-    with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8-sig", newline="") as source:
-        portfolio = parse_portfolio(source, splits=splits)
-    if not portfolio.trades:
-        raise ValueError("No transactions found in the portfolio file.")
+    adjusted = adjust_portfolio(raw, splits)
+    portfolio, splits = adjusted.portfolio, adjusted.applied
 
     positions, transactions, realized = build_positions_and_transactions(portfolio.trades)
-    warnings = []
+    warnings = list(adjusted.warnings)
     dividends = {}
     for symbol, trades in transactions.items():
         try:
             dividends[symbol] = fetch_dividend_estimates(
-                symbol, trades, splits=splits, warnings=warnings
+                symbol, trades, warnings=warnings
             )
         except FxError as exc:
             warnings.append(f"{symbol}: {exc}")
@@ -324,4 +324,5 @@ def _build(
         transactions=transactions, valuation=valuation, allocations=allocations, history=history,
         freshness=_freshness(market, valuation, received_at),
         charges=charges, rates=rates, instruments=instruments,
+        detected_splits=adjusted.detected, notices=adjusted.notices,
     )

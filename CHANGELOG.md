@@ -11,12 +11,13 @@
 - Versioned JSON report (`--json`), format 1.1.
 - Private local store for market data, validated exports and daily valuations, with
   incremental refresh, `--refresh` and `--offline`.
-- `--apply-split`, and detection of exports that still use share units from before a split.
+- Automatic stock split adjustment when trade prices show that the export still uses
+  older share units. `--apply-split` settles the unclear cases.
 - Optional daily check for a newer release when the dashboard opens.
 
 ### Changed
 
-- The whole export is validated before any market request. Oversells, malformed rows and
+- Every row of the export is validated before any market request. Oversells, malformed rows and
   same-day buys and sells of one symbol now stop the run.
 - Realised gains and estimated dividends include fully sold positions.
 - Trades and dividends use the exchange rate of their own date.

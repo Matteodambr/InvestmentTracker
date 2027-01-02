@@ -36,7 +36,9 @@ A null amount indicates that it cannot be determined. Zero is a known value.
 - `transactions` includes closed holdings. Each row has a symbol, trade date,
   BUY or SELL type, positive quantity, EUR unit price, commission and any FX
   issue. Applied splits change earlier share units and prices.
-  `applied_splits` records the effective dates and exact decimal factors as strings.
+  `applied_splits` records the effective dates and decimal factors as strings.
+  `detected` is true if the tracker inferred the split from trade prices, and false
+  if the user supplied it.
 - `realized_gain_eur_by_symbol` and `estimated_dividends_eur_by_symbol_and_year`
   include closed positions. Income is grouped by ex-date year. An empty map
   means no estimated income for the symbol. A null entry means unavailable.

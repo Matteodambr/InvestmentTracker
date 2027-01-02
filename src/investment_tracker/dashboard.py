@@ -492,7 +492,7 @@ def _select(
 
 
 def _header(report: PortfolioReport, error: str = "") -> list:
-    issues = report.issues
+    issues = [*report.notices, *report.issues]
     unassigned = len(report.valuation.unassigned_symbols)
     if unassigned:
         issues = [*issues, f"Excluded {unassigned} symbol row(s) without a transaction."]
