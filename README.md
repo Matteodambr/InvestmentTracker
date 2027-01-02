@@ -1,7 +1,7 @@
 # InvestmentTracker
 
 See how your Yahoo Finance portfolio is really doing: value, gains, returns against the
-market, allocation and fund costs, on a private page on your own computer.
+market, allocation and ETF costs, on a private page on your own computer.
 
 ![Dashboard with a fictional portfolio](docs/dashboard.png)
 
@@ -31,7 +31,7 @@ your CSV. When you have a new export, drag it onto the page.
 | Try out a purchase of €500 | `uv run investment-tracker --simulate AAPL:500` |
 | Work without internet | `uv run investment-tracker --offline` |
 
-The [user guide](docs/guide.md) covers settings, fund costs, stock splits and how the
+The [user guide](docs/guide.md) covers settings, ETF costs, stock splits and how the
 figures are calculated.
 
 ## Privacy

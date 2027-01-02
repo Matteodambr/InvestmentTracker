@@ -48,7 +48,8 @@ class PeriodResult:
     net_purchases_eur: float
     income_eur: float | None
     gain_eur: float | None
-    return_pct: float | None
+    money_return_pct: float | None  # gain compared with the most money that was in at once
+    return_pct: float | None  # time-weighted
     benchmark_return_pct: dict[str, float | None]
 
 
@@ -104,18 +105,30 @@ def measure(
     """Everything after the close on start, up to and including end."""
     days = frame.loc[start + pd.Timedelta(days=1) : end]
     opening = frame["values"].get(start, 0.0)
+    gain = _known(days["gain"].sum(skipna=False))
+    # Reinvested sale proceeds are not new money, and a sale does not shrink what was put in.
+    added = (days["purchases"] - days["sales"]).cumsum().max()
+    money_in = opening + max(added, 0.0)
     return PeriodResult(
         label=label,
         start_date=start.date().isoformat(), end_date=end.date().isoformat(), complete=complete,
         start_value_eur=float(opening), end_value_eur=float(days["values"].iloc[-1]),
         net_purchases_eur=float(days["purchases"].sum() - days["sales"].sum()),
         income_eur=_known(days["income"].sum(skipna=False)),
-        gain_eur=_known(days["gain"].sum(skipna=False)),
+        gain_eur=gain,
+        money_return_pct=None if gain is None or money_in <= 0 else gain / money_in * 100,
         return_pct=_known(((1 + days["return"]).prod(skipna=False) - 1) * 100),
         benchmark_return_pct={
             key: _benchmark_return(benchmarks[key], start, end) for key in benchmarks
         },
     )
+
+
+def yearly_rate(return_pct: float | None, start: pd.Timestamp, end: pd.Timestamp) -> float | None:
+    """The steady yearly growth that gives the same result."""
+    if return_pct is None or return_pct <= -100:
+        return None
+    return ((1 + return_pct / 100) ** (365.25 / (end - start).days) - 1) * 100
 
 
 def range_start(name: str, frame: pd.DataFrame, sessions: pd.DatetimeIndex) -> pd.Timestamp | None:

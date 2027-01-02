@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0 (2027-01-02)
+
+### Added
+
+- A question mark beside figures that need explaining. Point at it to read what they mean.
+- Return on your money: your gain compared with what you put in. It is now the main return
+  on the dashboard, and is also in the terminal, PDF and JSON reports.
+- Dividends after tax.
+
+### Changed
+
+- The overview shows net invested instead of the change in value, and compares you with the
+  benchmark in one place, as a yearly average for ranges over a year.
+- The Dividends view says clearly that only dividends paid out to you are counted.
+  Accumulating ETFs were never included.
+- Fund charges are now called ETF charges.
+
 ## 1.1.0 (2027-01-02)
 
 ### Added

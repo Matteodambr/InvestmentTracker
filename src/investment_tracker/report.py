@@ -346,25 +346,27 @@ def _add_summary_row(
 
 
 def _performance_table(rows: list[PeriodResult]) -> Table:
-    table = Table(title="Performance (holdings only, time-weighted)")
+    table = Table(title="Performance (holdings only)")
     table.add_column("Period")
     table.add_column("Gain", justify="right", no_wrap=True)
-    table.add_column("Return", justify="right", no_wrap=True)
+    table.add_column("Return on your money", justify="right")
+    table.add_column("Time-weighted return", justify="right")
     for name, _ in BENCHMARK_TICKERS.values():
         table.add_column(name, justify="right")
     for row in rows:
         style = _gain_loss_style(row.gain_eur)
         table.add_row(
             row.label, f"[{style}]{_fmt_money(row.gain_eur)}[/{style}]",
-            f"[{style}]{_fmt_pct(row.return_pct)}[/{style}]",
+            f"[{style}]{_fmt_pct(row.money_return_pct)}[/{style}]", _fmt_pct(row.return_pct),
             *(_fmt_pct(row.benchmark_return_pct.get(key)) for key in BENCHMARK_TICKERS),
         )
+    table.caption = "Compare the benchmarks with the time-weighted return, which ignores when money was added."
     return table
 
 
 def _charges_table(charges: ChargeSummary) -> Table:
-    table = Table(title="Recurring fund charges (already included in the values above)")
-    for column in ("Fund", "Annual rate", "Source"):
+    table = Table(title="Recurring ETF charges (already included in the values above)")
+    for column in ("ETF", "Annual rate", "Source"):
         table.add_column(column, justify="right" if column == "Annual rate" else "left")
     table.add_column("Estimate per year", justify="right")
     table.add_column("Since purchase", justify="right")
@@ -381,9 +383,9 @@ def _charges_table(charges: ChargeSummary) -> Table:
         )
     table.add_section()
     table.add_row(
-        "Funds with known rates",
+        "ETFs with known rates",
         "n/a" if charges.weighted_rate_pct is None else f"{charges.weighted_rate_pct:.2f}%",
-        "" if charges.coverage_pct is None else f"{charges.coverage_pct:.1f}% of fund value",
+        "" if charges.coverage_pct is None else f"{charges.coverage_pct:.1f}% of ETF value",
         _fmt_money(charges.annual_estimate_eur), _fmt_money(charges.since_purchase_eur),
     )
     if any(fund.projected for fund in charges.funds):

@@ -29,4 +29,6 @@ Python CLI that turns a Yahoo Finance portfolio export into a report (terminal a
 - Do not edit the CSV in `data/` unless asked.
 - Market data, validated exports and daily valuations are stored in `~/.local/share/investment-tracker/`. Do not delete or edit them unless asked.
 - Portfolio data is private. CSVs and `portfolio_report.pdf` are gitignored: never commit them, and never put holdings or amounts in tracked files or web searches.
+- Commits, pull requests, tags and releases carry only the user's own git account. Never add an agent as author or co-author, or a "generated with" line.
+- When quoting a return, use "return on your money". The time-weighted return is only for comparing with benchmarks.
 - Tax rates are set in `config.toml`. Net figures are estimates.

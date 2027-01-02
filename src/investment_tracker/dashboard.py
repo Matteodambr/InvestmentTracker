@@ -29,10 +29,59 @@ from investment_tracker.updates import release_url
 _PORTFOLIO, _BENCHMARK, _CONTEXT = "#1764ae", "#c06020", "#62758a"
 _INK, _MUTED, _LINE, _NEUTRAL = "#172b40", "#506277", "#dce4ec", "#eef1f4"
 _FIRST_PORT = 8050
-_TABS = ("Overview", "Holdings", "Performance", "Allocation", "Dividends", "Fund charges")
+_TABS = ("Overview", "Holdings", "Performance", "Allocation", "Dividends", "ETF charges")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # Zooming into one period also shows it in smaller steps.
 _FINER = {"Yearly": "Monthly", "Quarterly": "Weekly", "Monthly": "Daily", "Weekly": "Daily", "Daily": "Daily"}
+# Explanations behind the question marks, by the title they belong to.
+_HINTS = {
+    "Holdings value": "What your open positions are worth now, at the latest prices, in euros.",
+    "Net invested": "Your purchases minus the money from your sales in the selected range. This is what you "
+    "put in yourself. Selling one holding to buy another adds only the difference.",
+    "Gain": "How much your investments have earned in the selected range: price changes on what you hold, "
+    "profit or loss on what you sold, and dividends before tax.",
+    "Return on your money": "Your gain divided by the most money you had put in at one time during the range, "
+    "counting the value at its start. This is the best answer to \"how much have I made?\"",
+    "Compared with": "How much faster your holdings grew than the benchmark fund. This uses the time-weighted "
+    "return, which ignores how much money you had in at each moment, so a good year counts the same whether you "
+    "had €1,000 or €50,000 invested. It is fair for comparing with a fund, but can be far above or below the "
+    "return on your money. Ranges over a year are shown as a yearly average.",
+    "Open positions": "How many different instruments you own now. Ones you sold completely are not counted.",
+    "Value and net invested amount": "The gap between the two lines is your gain, apart from dividends. Net "
+    "invested is purchases less sale proceeds since your first trade.",
+    "Unrealised gain": "Profit or loss on what you still own. It becomes real only when you sell.",
+    "Realised gain": "Profit or loss on what you have already sold, before tax.",
+    "Growth": "Time-weighted return: growth per euro invested, ignoring how much money you had in at each "
+    "moment. That makes it comparable with a fund, but it is not the return on your money. That is on the "
+    "Overview. Benchmarks are funds in euros and include their dividends.",
+    "Return by period": "Time-weighted return in each period, next to the benchmark fund.",
+    "Gain by period": "Euros earned in each period, without the money you added.",
+    "Monthly returns, %": "Time-weighted return of each month. Blue is a gain, orange is a loss.",
+    "Period results": "Opening and closing value are what you held at each end. Net purchases is money you added "
+    "(+) or took out (-). Gain is what is left after that, plus dividends. Return is time-weighted. Gap is how "
+    "many percentage points you were above or below the benchmark.",
+    "Contribution by instrument": "Where your gain came from. Price and trading is the change in price, with "
+    "recorded fees. Exchange rates is the effect of other currencies moving against the euro.",
+    "Top five positions": "The higher this is, the more your result depends on a few holdings.",
+    "Sector": "The companies inside your ETFs are counted in their own sectors.",
+    "Country": "For ETFs, this uses only their largest holdings. The rest is shown as Unknown.",
+    "Listing currency": "The currency a security is traded in. It is not the currency of the companies inside it.",
+    "Country identified": "How much of your value could be assigned to a country. Yahoo lists only each ETF's "
+    "largest holdings.",
+    "Dividends in this range": "Cash dividends of the shares you held, counted from the day the share starts "
+    "trading without the dividend. The money usually arrives days or weeks later. Your CSV does not list "
+    "payments, so your bank's amounts can differ slightly.",
+    "Yield on current value": "Dividends of the last 12 months, before tax, divided by what your whole selection "
+    "is worth now, including holdings that pay none.",
+    "Dividend calendar, €": "Cash dividends before tax, by month. ETFs that reinvest their dividends pay you "
+    "nothing, so they do not appear.",
+    "Estimated per year": "What your ETFs will charge over a year at today's value and rates. It is already taken "
+    "out of their price, so you never pay it separately.",
+    "Average rate": "The yearly charge of your ETFs, weighted by how much you hold of each.",
+    "Coverage": "How much of your ETF value has a known charge. Below 100%, the amounts here are too low.",
+    "Resolution": "The size of each step in charts and tables, for example one bar per month.",
+    "Benchmark": "A well-known index fund to compare your results with.",
+}
 _GRAPH = {"displaylogo": False, "modeBarButtonsToRemove": ["select2d", "lasso2d"]}
 
 
@@ -89,16 +138,28 @@ def _pct(value: float | None) -> str:
     return "n/a" if value is None else f"{value:+.2f}%"
 
 
-def _tile(label: str, value: str, note: str = "") -> html.Div:
+def _hint(title: str, key: str = "") -> list:
+    """The title, with a question mark that explains it on hover, focus or tap."""
+    text = _HINTS.get(key or title)
+    if text is None:
+        return [title]
+    return [
+        title, " ",
+        html.Button("?", type="button", className="hint", **{"aria-label": f"{title}: {text}"}),
+        html.Span(text, className="tip", **{"aria-hidden": "true"}),
+    ]
+
+
+def _tile(label: str, value: str, note: str = "", hint: str = "") -> html.Div:
     return html.Div([
-        html.Div(label, className="muted"), html.Div(value, className="value"),
+        html.Div(_hint(label, hint), className="muted"), html.Div(value, className="value"),
         html.Div(note, className="muted"),
     ], className="tile panel")
 
 
-def _panel(title: str, *children, note: str = "") -> html.Section:
+def _panel(title: str, *children, note: str = "", hint: str = "") -> html.Section:
     return html.Section(
-        [html.H2(title), *children, *([html.Div(note, className="muted")] if note else [])],
+        [html.H2(_hint(title, hint)), *children, *([html.Div(note, className="muted")] if note else [])],
         className="panel",
     )
 
@@ -175,19 +236,23 @@ def _no_history(s: Selection) -> html.Div:
 def _overview(s: Selection) -> list:
     value_label = "Filtered subtotal" if s.filtered else "Holdings value"
     valued = s.report.valuation.as_of.astimezone(REPORT_ZONE)
-    tiles = [_tile(value_label, _money(s.value), f"Valued {valued:%Y-%m-%d %H:%M}")]
+    tiles = [_tile(value_label, _money(s.value), f"Valued {valued:%Y-%m-%d %H:%M}", "Holdings value")]
     children = []
     if s.frame is not None:
         result = s.result
-        other = result.benchmark_return_pct[s.benchmark]
-        gap = None if other is None or result.return_pct is None else result.return_pct - other
+        own, other = result.return_pct, result.benchmark_return_pct[s.benchmark]
+        yearly = (s.end - s.start).days > 366
+        if yearly:
+            own, other = (perf.yearly_rate(x, s.start, s.end) for x in (own, other))
+        gap = None if own is None or other is None else own - other
         tiles += [
-            _tile("Change in value", _money(result.end_value_eur - result.start_value_eur),
-                  f"Net purchases {_money(result.net_purchases_eur)}"),
-            _tile("Investment gain", _money(result.gain_eur), f"Income {_money(result.income_eur)}"),
-            _tile("Return", _pct(result.return_pct), f"{result.start_date} to {result.end_date}"),
-            _tile(s.benchmark_name, _pct(other),
-                  "" if gap is None else f"Portfolio {gap:+.2f} percentage points"),
+            _tile("Net invested", _money(result.net_purchases_eur), "Purchases less sales"),
+            _tile("Gain", _money(result.gain_eur), f"Including {_money(result.income_eur)} in dividends"),
+            _tile("Return on your money", _pct(result.money_return_pct),
+                  f"{s.start + pd.Timedelta(days=1):%Y-%m-%d} to {result.end_date}"),
+            _tile(f"Compared with {s.benchmark_name}", "n/a" if gap is None else f"{gap:+.1f} points",
+                  f"You {_pct(own)}, {s.benchmark_name} {_pct(other)}" + (" a year" if yearly else ""),
+                  "Compared with"),
         ]
         shown = s.frame.loc[s.start : s.end]
         net = (s.frame["purchases"] - s.frame["sales"]).cumsum().loc[s.start : s.end]
@@ -196,7 +261,6 @@ def _overview(s: Selection) -> list:
         fig.add_trace(_line(net.index, net, "Net invested", _CONTEXT, "€", dash="dash"))
         children.append(_panel(
             "Value and net invested amount", _graph(fig),
-            note="Net invested is purchases less sale proceeds since the first trade.",
         ))
     tiles.append(_tile("Open positions", str(sum(not p.simulated for p in s.positions))))
     return [html.Div(tiles, className="tiles"), *children]
@@ -321,8 +385,7 @@ def _performance(s: Selection) -> list:
     } for c in parts]
     return [
         html.Div([
-            _panel("Cumulative return", _graph(curve),
-                   note="Time-weighted. Benchmark funds use adjusted closes in EUR, including dividends."),
+            _panel(f"Growth compared with {s.benchmark_name}", _graph(curve), hint="Growth"),
             _panel("Gain by period" if money else "Return by period", _graph(bars, id="period-bars"),
                    note="* Incomplete period. Select a bar to zoom into it."),
         ], className="pair"),
@@ -403,8 +466,6 @@ def _allocation(s: Selection) -> list:
             _tile("Country identified", f"{known['country']:.1f}%", "From each fund's largest holdings"),
         ], className="tiles"),
         html.Div(panels, className="pair"),
-        html.Div("Listing currency is where a security trades, not the currency of its underlying assets.",
-                 className="muted"),
     ]
 
 
@@ -419,30 +480,32 @@ def _dividends(s: Selection) -> list:
     )
     missing = ", ".join(summary.unavailable)
     about = _panel(
-        "Estimates before tax",
-        html.P("Each amount is the dividend per share times the shares you held, in the month of the "
-               "ex-dividend date. The money usually arrives later, and your broker's figures can differ."),
+        "Only dividends paid out to you",
+        html.P("ETFs that reinvest their dividends (accumulating ETFs) pay you nothing, so they are not "
+               "counted here. Amounts are worked out from the shares you held, before tax."),
         *([html.P(f"No dividend data for {missing}. The amounts below leave "
                   f"{'it' if len(summary.unavailable) == 1 else 'them'} out.", className="error")]
           if missing else []),
     )
+    tax = s.report.valuation.taxes.dividends_tax_rate
+
+    def after_tax(amount: float | None) -> str:
+        return "Needs 12 months of history" if amount is None else f"About {_money(amount * (1 - tax))} after tax"
+
     if summary.range_eur is None:
         return [about]
     year = summary.last_year_eur
-    short = "Needs 12 months of history"
     tiles = html.Div([
-        _tile("Selected period", _money(summary.range_eur),
-              f"{s.start + pd.Timedelta(days=1):%Y-%m-%d} to {s.end:%Y-%m-%d}"),
-        _tile("Last 12 months", _money(year),
-              short if year is None else f"Up to {s.frame.index[-1]:%Y-%m-%d}"),
+        _tile("Dividends in this range", _money(summary.range_eur), after_tax(summary.range_eur)),
+        _tile("Last 12 months", _money(year), after_tax(year)),
         _tile("Average per month", _money(None if year is None else year / 12),
-              short if year is None else "Over the last 12 months"),
+              "" if year is None else "Over the last 12 months"),
         _tile("Yield on current value", "n/a" if summary.yield_pct is None else f"{summary.yield_pct:.2f}%",
-              short if year is None else "Open positions, last 12 months"),
+              "" if year is None else "Open positions, last 12 months"),
     ], className="tiles")
     if not summary.payments:
         return [about, tiles, _panel("No dividends in this selection", html.P(
-            "Accumulating funds reinvest their income instead of paying it out."))]
+            "Nothing you selected paid a cash dividend while you held it."))]
 
     bars = _figure("€", 300)
     amounts = [p.income_eur for p in summary.periods]
@@ -491,7 +554,7 @@ def _dividend_calendar(months: list[perf.PeriodResult]) -> html.Section:
                   note="– No dividend. * Incomplete month or cut by the selected range.")
 
 
-def _fund_charges(s: Selection) -> list:
+def _etf_charges(s: Selection) -> list:
     report = s.report
     funds = {x for x in s.symbols if report.instruments[x].asset_class in FUND_CLASSES}
     values = report.history.data.by_symbol.values if report.history.data else None
@@ -499,13 +562,13 @@ def _fund_charges(s: Selection) -> list:
     real = [p for p in s.positions if not p.simulated]
     summary = calculate_charges(real, report.rates, day, values, funds)
     if not summary.funds:
-        return [_panel("Fund charges", html.P("No funds in this selection."))]
+        return [_panel("ETF charges", html.P("No ETFs in this selection."))]
     tiles = [
         _tile("Estimated per year", _money(summary.annual_estimate_eur), "Already included in prices"),
-        _tile("Weighted rate", "n/a" if summary.weighted_rate_pct is None else f"{summary.weighted_rate_pct:.2f}%",
-              "Over funds with known rates"),
+        _tile("Average rate", "n/a" if summary.weighted_rate_pct is None else f"{summary.weighted_rate_pct:.2f}%",
+              "Per year, over ETFs with known rates"),
         _tile("Coverage", "n/a" if summary.coverage_pct is None else f"{summary.coverage_pct:.1f}%",
-              "Share of fund value with a known rate"),
+              "Share of ETF value with a known rate"),
     ]
     in_range: dict[str, float | None] = {}
     children = []
@@ -536,23 +599,23 @@ def _fund_charges(s: Selection) -> list:
         else f"{f.missing_days} days without a rate" if f.missing_days else "Dated rates",
     } for f in summary.funds]
     return [
-        _panel("Already included in your fund values", html.P(
-            "Funds take these charges out of their price a little every day. Your holdings value, gains and "
+        _panel("Already included in your ETF values", html.P(
+            "ETFs take these charges out of their price a little every day. Your holdings value, gains and "
             "returns are therefore already after charges. The amounts below show what you pay, "
             "not an extra cost to subtract."
         )),
         html.Div(tiles, className="tiles"), *children,
-        _panel("Funds", _table([
-            _column("Fund", "fund"), _column("Annual rate %", "rate", "number"), _column("Rate type", "type"),
+        _panel("ETFs", _table([
+            _column("ETF", "fund"), _column("Annual rate %", "rate", "number"), _column("Rate type", "type"),
             _column("Value €", "value", "number"), _column("Per year €", "annual", "number"),
             _column("Selected period €", "range", "number"), _column("Since purchase €", "since", "number"),
             _column("Basis", "basis"), _column("Effective from", "effective"),
             _column("Last checked", "checked"), _column("Source", "source"),
-        ], rows), note="Directly held shares have no fund charge."),
+        ], rows), note="Shares you hold directly have no such charge. Other investment funds, if you hold any, are listed too."),
     ]
 
 
-_VIEWS = dict(zip(_TABS, (_overview, _holdings, _performance, _allocation, _dividends, _fund_charges), strict=True))
+_VIEWS = dict(zip(_TABS, (_overview, _holdings, _performance, _allocation, _dividends, _etf_charges), strict=True))
 
 
 # Page and callbacks
@@ -603,7 +666,7 @@ def _header(report: PortfolioReport, error: str = "") -> list:
 
 
 def _field(label: str, control, wide: bool = False) -> html.Div:
-    return html.Div([html.Label(label, className="caption"), control], className="wide" if wide else None)
+    return html.Div([html.Div(_hint(label), className="caption"), control], className="wide" if wide else None)
 
 
 def _filters(report: PortfolioReport) -> html.Div:

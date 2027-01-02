@@ -8,6 +8,7 @@ need it.
 <details>
 <summary><b>Using the dashboard</b></summary>
 
+- Point at a **?** to see what a figure means.
 - The filters at the top apply to every view. Filtered values are labelled as subtotals.
 - In Performance, click a bar to zoom into that period. In Holdings, click a row to see
   its trades.
@@ -28,10 +29,12 @@ need it.
 <details>
 <summary><b>Reading the dividend calendar</b></summary>
 
-The Dividends view shows estimated income before tax, by month and by instrument.
+The Dividends view shows the cash dividends paid out to you, by month and by instrument.
+ETFs that reinvest their dividends (accumulating) pay you nothing, so they are not counted.
 
 - A dividend counts in the month of its ex-dividend date. The money usually arrives later.
-- Amounts use the shares you held on that date, so your broker's figures can differ.
+- Your CSV does not list payments, so amounts are worked out from the shares you held.
+  Your broker's figures can differ slightly. The calendar is before tax.
 - Instruments without dividend data are named and left out, not counted as zero.
 - Future dividends are not predicted.
 
@@ -110,10 +113,10 @@ company and fund details for 7 days. Change this under `[refresh]` in `config.to
 </details>
 
 <details>
-<summary><b>Fund costs</b></summary>
+<summary><b>ETF costs</b></summary>
 
-Funds take their ongoing charge out of their price, so your values and returns already
-include it. The Fund charges view shows how much that is. It leaves out trading, custody
+ETFs take their ongoing charge out of their price, so your values and returns already
+include it. The ETF charges view shows how much that is. It leaves out trading, custody
 and tax costs.
 
 Rates come from Yahoo when available. To add a missing rate or past rates, create
@@ -211,8 +214,12 @@ Replace `default` with the name of your portfolio if you gave it one.
 - **Gains** include positions you have sold. Market value covers open ones only.
 - **Dividends** are estimated before tax from the shares you held. They are not confirmed
   payments.
-- **Return** is time-weighted, so adding or withdrawing money does not count as a gain or
-  loss. The CSV has no cash balance, so it covers your holdings only.
+- **Return on your money** is your gain divided by the most money you had put in at one
+  time during the range, counting the value at its start.
+- **Time-weighted return** ignores how much money you had in at each moment, so it can be
+  compared with a fund. It is used in Performance and for every benchmark comparison. A good
+  year on a small early investment can make it much higher than the return on your money.
+- The CSV has no cash balance, so returns cover your holdings only.
 - **Benchmarks** are funds in EUR, including their dividends.
 - **Country** uses only each fund's largest holdings. The rest is shown as Unknown.
 
