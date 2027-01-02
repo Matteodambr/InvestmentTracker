@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.0 (2027-01-02)
+
+### Added
+
+- ETF charges shows what each ETF has gained for you, next to what it has charged.
+- Holdings are green when gaining, red when losing and black when no longer held.
+
+### Fixed
+
+- A wrong one-day price from Yahoo no longer shows as a spike in the history. It is listed in
+  the data notes.
+
+### Changed
+
+- Benchmark comparisons now show what you would have gained by putting the same money into
+  that fund on the same days. They replace the time-weighted return, which could be far
+  above the return on your own money. The JSON report still includes both.
+
 ## 1.2.1 (2027-01-02)
 
 ### Fixed

@@ -324,5 +324,5 @@ def _build(
         transactions=transactions, valuation=valuation, allocations=allocations, history=history,
         freshness=_freshness(market, valuation, received_at),
         charges=charges, rates=rates, instruments=instruments,
-        detected_splits=adjusted.detected, notices=adjusted.notices,
+        detected_splits=adjusted.detected, notices=(*adjusted.notices, *(history.data.notices if history.data else ())),
     )

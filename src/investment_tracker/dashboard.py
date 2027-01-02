@@ -19,7 +19,7 @@ from werkzeug.serving import make_server
 
 from investment_tracker import performance as perf
 from investment_tracker.allocation import build_allocations
-from investment_tracker.charges import FUND_CLASSES, calculate_charges, cost_by_day
+from investment_tracker.charges import FUND_CLASSES, FundCharge, calculate_charges, cost_by_day
 from investment_tracker.discovery import NoPortfolioError
 from investment_tracker.engine import REPORT_ZONE, PortfolioReport
 from investment_tracker.history import BENCHMARK_TICKERS
@@ -27,6 +27,7 @@ from investment_tracker.report import freshness_line
 from investment_tracker.updates import release_url
 
 _PORTFOLIO, _BENCHMARK, _CONTEXT = "#1764ae", "#c06020", "#62758a"
+_GAIN, _LOSS = "#1a7340", "#b3261e"
 _INK, _MUTED, _LINE, _NEUTRAL = "#172b40", "#506277", "#dce4ec", "#eef1f4"
 _FIRST_PORT = 8050
 _TABS = ("Overview", "Holdings", "Performance", "Allocation", "Dividends", "ETF charges")
@@ -42,25 +43,27 @@ _HINTS = {
     "profit or loss on what you sold, and dividends before tax.",
     "Return on your money": "Your gain divided by the money you put in during the range plus what your holdings "
     "were worth at its start. This is the best answer to \"how much have I made?\"",
-    "Compared with": "How much faster your holdings grew than the benchmark fund. This uses the time-weighted "
-    "return, which ignores how much money you had in at each moment, so a good year counts the same whether you "
-    "had €1,000 or €50,000 invested. It is fair for comparing with a fund, but can be far above or below the "
-    "return on your money. Ranges over a year are shown as a yearly average.",
+    "Compared with": "How much more or less you have gained than if you had put the same money into this fund on "
+    "the same days. The fund's dividends are included. When you sell and wait to buy again, the comparison stays "
+    "invested.",
     "Open positions": "How many different instruments you own now. Ones you sold completely are not counted.",
     "Value and money put in": "While all your money is invested, the gap between the lines is your gain, apart "
     "from dividends. After a sale, the value drops until you buy again, because your CSV does not show cash. The "
     "money you put in stays the same.",
     "Unrealised gain": "Profit or loss on what you still own. It becomes real only when you sell.",
     "Realised gain": "Profit or loss on what you have already sold, before tax.",
-    "Growth": "Time-weighted return: growth per euro invested, ignoring how much money you had in at each "
-    "moment. That makes it comparable with a fund, but it is not the return on your money. That is on the "
-    "Overview. Benchmarks are funds in euros and include their dividends.",
-    "Return by period": "Time-weighted return in each period, next to the benchmark fund.",
-    "Gain by period": "Euros earned in each period, without the money you added.",
-    "Monthly returns, %": "Time-weighted return of each month. Blue is a gain, orange is a loss.",
+    "Your gain": "Your total gain in euros, next to what you would have gained by putting the same money into the "
+    "benchmark fund on the same days. Where your line is higher, your choices did better than the fund.",
+    "Return by period": "Your gain in each period divided by the money you had in, next to the same money in the "
+    "benchmark fund.",
+    "Gain by period": "Euros earned in each period, without the money you added, next to the same money in the "
+    "benchmark fund.",
+    "Monthly returns, %": "Your gain in each month divided by the money you had in. Blue is a gain, orange is a "
+    "loss.",
     "Period results": "Opening and closing value are what you held at each end. Bought and sold are your trades. "
-    "Gain is the change in value that did not come from trades, plus dividends. Return is time-weighted. Gap is how "
-    "many percentage points you were above or below the benchmark.",
+    "Gain is the change in value that did not come from trades, plus dividends. Return is that gain divided by "
+    "the opening value plus new money. The benchmark column is the same money in that fund, and Gap is the "
+    "difference in percentage points.",
     "Contribution by instrument": "Where your gain came from. Price and trading is the change in price, with "
     "recorded fees. Exchange rates is the effect of other currencies moving against the euro.",
     "Top five positions": "The higher this is, the more your result depends on a few holdings.",
@@ -79,6 +82,12 @@ _HINTS = {
     "Estimated per year": "What your ETFs will charge over a year at today's value and rates. It is already taken "
     "out of their price, so you never pay it separately.",
     "Average rate": "The yearly charge of your ETFs, weighted by how much you hold of each.",
+    "Gain from these ETFs": "Price changes and dividends since you first bought them, including what you sold. "
+    "The charges are already taken out, so this is what is left for you.",
+    "ETFs": "Charges % of gain is the part of each ETF's growth that went to charges. It shows the cost in "
+    "proportion, but not whether to keep an ETF: the gain comes mostly from the market. For that, compare its "
+    "annual rate with other ETFs that follow the same index. It is empty when an ETF has not gained.",
+    "Open holdings": "Green is worth more than you paid, red is worth less. Dividends are not included in this.",
     "Coverage": "How much of your ETF value has a known charge. Below 100%, the amounts here are too low.",
     "Resolution": "The size of each step in charts and tables, for example one bar per month.",
     "Benchmark": "A well-known index fund to compare your results with.",
@@ -241,11 +250,8 @@ def _overview(s: Selection) -> list:
     children = []
     if s.frame is not None:
         result = s.result
-        own, other = result.return_pct, result.benchmark_return_pct[s.benchmark]
-        yearly = (s.end - s.start).days > 366
-        if yearly:
-            own, other = (perf.yearly_rate(x, s.start, s.end) for x in (own, other))
-        gap = None if own is None or other is None else own - other
+        other = result.benchmark_gain_eur(s.benchmark)
+        gap = None if other is None or result.gain_eur is None else result.gain_eur - other
         waiting = result.money_in_eur - result.net_purchases_eur
         tiles += [
             _tile("Money put in", _money(result.money_in_eur),
@@ -253,8 +259,8 @@ def _overview(s: Selection) -> list:
             _tile("Gain", _money(result.gain_eur), f"Including {_money(result.income_eur)} in dividends"),
             _tile("Return on your money", _pct(result.money_return_pct),
                   f"{s.start + pd.Timedelta(days=1):%Y-%m-%d} to {result.end_date}"),
-            _tile(f"Compared with {s.benchmark_name}", "n/a" if gap is None else f"{gap:+.1f} points",
-                  f"You {_pct(own)}, {s.benchmark_name} {_pct(other)}" + (" a year" if yearly else ""),
+            _tile(f"Compared with {s.benchmark_name}", ("+" if gap and gap > 0 else "") + _money(gap),
+                  f"Same money there: {_pct(result.benchmark_money_return_pct[s.benchmark])}",
                   "Compared with"),
         ]
         shown = s.frame.loc[s.start : s.end]
@@ -292,14 +298,21 @@ def _holdings(s: Selection) -> list:
         _panel(
             "Open positions",
             _table(columns, rows, id="holdings", filter_action="native",
-                   filter_options={"case": "insensitive"}),
+                   filter_options={"case": "insensitive"},
+                   style_data_conditional=[
+                       {"if": {"filter_query": f"{{gain}} {sign} 0", "column_id": column}, "color": color}
+                       for sign, color in ((">", _GAIN), ("<", _LOSS))
+                       for column in ("symbol", "name", "gain", "gain_pct")
+                   ]),
+            hint="Open holdings",
             note="Type in the row under the headings to search, for example > 1000. "
                  "Select a row for its transactions. Weights use the whole portfolio.",
         ),
         html.Div([
-            html.Label("Instrument detail, including closed positions", className="caption muted"),
+            html.Label("Instrument detail: green is gaining, red is losing, black is no longer held",
+                       className="caption muted"),
             dcc.Dropdown(
-                [{"label": _label(s.report, x), "value": x}
+                [_instrument_option(s.report, x)
                  for x in [*(r["symbol"] for r in rows if "†" not in r["symbol"]), *closed]],
                 id="detail-symbol", placeholder="Choose an instrument",
             ),
@@ -311,6 +324,17 @@ def _holdings(s: Selection) -> list:
 def _label(report: PortfolioReport, symbol: str) -> str:
     name = report.instruments[symbol].name
     return f"{symbol} · {name}" if name else symbol
+
+
+def _instrument_option(report: PortfolioReport, symbol: str) -> dict:
+    """A menu entry coloured by result. The text says the same, so colour is not the only sign."""
+    position = next(
+        (p for p in report.valuation.positions if p.symbol == symbol and not p.simulated), None)
+    gain = position.gain_loss if position else None
+    state = "sold" if position is None else "no price" if gain is None else _pct(position.gain_loss_pct)
+    color = _GAIN if gain and gain > 0 else _LOSS if gain and gain < 0 else _INK
+    text = f"{_label(report, symbol)} · {state}"
+    return {"label": html.Span(text, style={"color": color}), "value": symbol, "search": text}
 
 
 def _detail(report: PortfolioReport, symbol: str) -> html.Section:
@@ -347,22 +371,22 @@ def _performance(s: Selection) -> list:
         return [_no_history(s)]
     periods = s.periods()
     money = s.unit == "€"
-    dates = [pd.Timestamp(s.start), *(pd.Timestamp(p.end_date) for p in periods)]
-
-    curve = _figure("%")
-    prices = s.report.history.data.benchmark_prices[s.benchmark]
-    growth = (1 + s.frame["return"].loc[s.start + pd.Timedelta(days=1) : s.end]).cumprod()
+    curve = _figure("€")
+    gains = perf.gain_comparison(
+        s.frame, s.report.history.data.benchmark_prices[s.benchmark], s.start, s.end)
+    curve.add_trace(_line(gains.index, gains["portfolio"], "Your gain", _PORTFOLIO, "€"))
     curve.add_trace(_line(
-        dates, [0.0, *((growth.get(d) - 1) * 100 for d in dates[1:])], "Portfolio", _PORTFOLIO, "%"))
-    curve.add_trace(_line(
-        dates, [(prices.get(d, float("nan")) / prices.get(s.start, float("nan")) - 1) * 100 for d in dates],
-        s.benchmark_name, _BENCHMARK, "%"))
+        gains.index, gains["benchmark"], f"Same money in {s.benchmark_name}", _BENCHMARK, "€"))
 
     bars = _figure(s.unit)
     labels = [p.label + ("" if p.complete else " *") for p in periods]
-    series = [("Portfolio", _PORTFOLIO, [p.gain_eur if money else p.return_pct for p in periods])]
-    if not money:
-        series.append((s.benchmark_name, _BENCHMARK, [p.benchmark_return_pct[s.benchmark] for p in periods]))
+    series = [
+        ("Portfolio", _PORTFOLIO, [p.gain_eur if money else p.money_return_pct for p in periods]),
+        (s.benchmark_name, _BENCHMARK, [
+            p.benchmark_gain_eur(s.benchmark) if money else p.benchmark_money_return_pct[s.benchmark]
+            for p in periods
+        ]),
+    ]
     for name, color, amounts in series:
         bars.add_trace(go.Bar(
             x=labels, y=amounts, name=name, marker=dict(color=color, line=dict(color="white", width=1)),
@@ -373,14 +397,13 @@ def _performance(s: Selection) -> list:
             hovertemplate=f"%{{customdata[2]}}<extra>{name}</extra>",
         ))
     bars.update_xaxes(type="category", nticks=14)
-    bars.update_layout(showlegend=not money)
 
     rows = [{
         "period": p.label + ("" if p.complete else " *"), "start": p.start_value_eur,
         "end": p.end_value_eur, "bought": p.purchases_eur, "sold": p.sales_eur, "income": p.income_eur, "gain": p.gain_eur,
-        "return": p.return_pct, "benchmark": p.benchmark_return_pct[s.benchmark],
-        "gap": None if p.return_pct is None or p.benchmark_return_pct[s.benchmark] is None
-        else p.return_pct - p.benchmark_return_pct[s.benchmark],
+        "return": p.money_return_pct, "benchmark": p.benchmark_money_return_pct[s.benchmark],
+        "gap": None if p.money_return_pct is None or p.benchmark_money_return_pct[s.benchmark] is None
+        else p.money_return_pct - p.benchmark_money_return_pct[s.benchmark],
     } for p in reversed(periods)]
     parts = perf.contributions(s.report.history.data.by_symbol.select(s.symbols), s.start, s.end)
     movers = [{
@@ -388,7 +411,7 @@ def _performance(s: Selection) -> list:
     } for c in parts]
     return [
         html.Div([
-            _panel(f"Growth compared with {s.benchmark_name}", _graph(curve), hint="Growth"),
+            _panel(f"Your gain compared with {s.benchmark_name}", _graph(curve), hint="Your gain"),
             _panel("Gain by period" if money else "Return by period", _graph(bars, id="period-bars"),
                    note="* Incomplete period. Select a bar to zoom into it."),
         ], className="pair"),
@@ -414,9 +437,9 @@ def _heatmap(s: Selection) -> html.Section:
     notes: dict[int, list[str]] = {}
     for p in s.periods("Monthly"):
         end = pd.Timestamp(p.end_date)
-        grid.setdefault(end.year, [None] * 12)[end.month - 1] = p.return_pct
+        grid.setdefault(end.year, [None] * 12)[end.month - 1] = p.money_return_pct
         notes.setdefault(end.year, [""] * 12)[end.month - 1] = (
-            "n/a" if p.return_pct is None else f"{p.return_pct:+.1f}{'' if p.complete else '*'}"
+            "n/a" if p.money_return_pct is None else f"{p.money_return_pct:+.1f}{'' if p.complete else '*'}"
         )
     years = sorted(grid, reverse=True)
     sizes = sorted(abs(v) for row in grid.values() for v in row if v is not None)
@@ -558,6 +581,14 @@ def _dividend_calendar(months: list[perf.PeriodResult]) -> html.Section:
                   note="– No dividend. * Incomplete month or cut by the selected range.")
 
 
+def _charge_share(fund: FundCharge, gain: float | None) -> float | None:
+    """Charges as a share of what the fund earned before them. Needs a rate for every day held."""
+    cost = fund.since_purchase_eur
+    if gain is None or cost is None or fund.missing_days or gain <= 0:
+        return None
+    return cost / (gain + cost) * 100
+
+
 def _etf_charges(s: Selection) -> list:
     report = s.report
     funds = {x for x in s.symbols if report.instruments[x].asset_class in FUND_CLASSES}
@@ -575,8 +606,15 @@ def _etf_charges(s: Selection) -> list:
               "Share of ETF value with a known rate"),
     ]
     in_range: dict[str, float | None] = {}
+    gains: dict[str, float | None] = {}
     children = []
     if s.frame is not None:
+        history = report.history.data.by_symbol.select(sorted(funds))
+        first, last = s.frame.index[0] - pd.Timedelta(days=1), s.frame.index[-1]
+        gains = {c.symbol: c.gain_eur for c in perf.contributions(history, first, last)}
+        total = None if None in gains.values() else sum(gains.values())
+        tiles.append(_tile("Gain from these ETFs", _money(total),
+                           f"After {_money(summary.since_purchase_eur)} in charges"))
         days = slice(s.start + pd.Timedelta(days=1), s.end)
         daily = pd.DataFrame({x: cost_by_day(values[x], report.rates[x]).loc[days] for x in sorted(funds)})
         in_range = {x: float(daily[x].sum()) if report.rates[x] else None for x in daily}
@@ -595,7 +633,8 @@ def _etf_charges(s: Selection) -> list:
     rows = [{
         "fund": _label(report, f.symbol), "rate": f.rate.annual_pct if f.rate else None,
         "type": f.rate.rate_type if f.rate else "Unknown", "value": f.value_eur,
-        "annual": f.annual_estimate_eur, "range": in_range.get(f.symbol), "since": f.since_purchase_eur,
+        "annual": f.annual_estimate_eur, "gain": gains.get(f.symbol),
+        "share": _charge_share(f, gains.get(f.symbol)), "range": in_range.get(f.symbol), "since": f.since_purchase_eur,
         "effective": "" if f.rate is None else str(f.rate.effective_from or "Not stated"),
         "checked": "" if f.rate is None else str(f.rate.checked or "Not stated"),
         "source": f.rate.source if f.rate else "",
@@ -612,7 +651,9 @@ def _etf_charges(s: Selection) -> list:
         _panel("ETFs", _table([
             _column("ETF", "fund"), _column("Annual rate %", "rate", "number"), _column("Rate type", "type"),
             _column("Value €", "value", "number"), _column("Per year €", "annual", "number"),
-            _column("Selected period €", "range", "number"), _column("Since purchase €", "since", "number"),
+            _column("Gain €", "gain", "signed"),
+            _column("Charges so far €", "since", "number"), _column("Charges % of gain", "share", "number"),
+            _column("Selected period €", "range", "number"),
             _column("Basis", "basis"), _column("Effective from", "effective"),
             _column("Last checked", "checked"), _column("Source", "source"),
         ], rows), note="Shares you hold directly have no such charge. Other investment funds, if you hold any, are listed too."),

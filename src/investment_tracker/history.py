@@ -42,6 +42,7 @@ class HistoryData:
     by_symbol: SymbolHistory
     benchmark_prices: pd.DataFrame
     sessions: pd.DatetimeIndex
+    notices: tuple[str, ...] = ()  # provider prices that were left out
 
 
 def build_portfolio_history(
@@ -74,6 +75,13 @@ def build_portfolio_history(
     purchases, sales = _daily_flows(transactions_by_symbol, days)
     values, fx_gains = {}, {}
     sessions = pd.DatetimeIndex([])
+    notices = []
+
+    def note_errors(name: str, errors: pd.DatetimeIndex) -> None:
+        notices.extend(
+            f"Ignored a wrong price for {name} on {day.date()}. It jumped and came straight back the next "
+            "trading day, so the previous close is used." for day in errors if day in days
+        )
 
     for symbol, shares in shares_by_symbol.items():
         prices = pd.Series(float("nan"), index=days)
@@ -82,6 +90,7 @@ def build_portfolio_history(
             closed = _daily_prices_eur(symbol, days[:-1], rates_by_currency)
             prices.iloc[:-1] = closed.prices.to_numpy()
             rates.iloc[:-1] = closed.rates.to_numpy()
+            note_errors(symbol, closed.errors[shares.reindex(closed.errors).fillna(0) > 0])
             sessions = sessions.union(closed.sessions[shares.reindex(closed.sessions).fillna(0) > 0])
         if shares.iloc[-1] > 0:
             price, rate = current_quotes.get(symbol, (None, None))
@@ -128,7 +137,9 @@ def build_portfolio_history(
         daily[f"benchmark_{slug}"] = float("nan")
         benchmark_prices[slug] = float("nan")
         try:
-            closes = _daily_prices_eur(ticker, opened, rates_by_currency, benchmark=True).prices
+            closed = _daily_prices_eur(ticker, opened, rates_by_currency, benchmark=True)
+            closes = closed.prices
+            note_errors(f"{name} ({ticker})", closed.errors)
             benchmark_prices[slug] = closes.ffill(limit=MAX_LOOKBACK.days)
             daily[f"benchmark_{slug}"] = _replicate_contribution_growth(net, closes)
         except _BenchmarkUnavailable as exc:
@@ -141,7 +152,7 @@ def build_portfolio_history(
             continue
         issues.append(f"{name} matched investment unavailable: {reason}.")
 
-    return HistoryData(daily, asset_values, by_symbol, benchmark_prices, sessions)
+    return HistoryData(daily, asset_values, by_symbol, benchmark_prices, sessions, tuple(notices))
 
 
 def _first_transaction_date(
@@ -188,6 +199,18 @@ class _Prices:
     prices: pd.Series  # EUR per share by calendar day
     rates: pd.Series  # EUR per listing unit
     sessions: pd.DatetimeIndex
+    errors: pd.DatetimeIndex  # days whose close was left out as a provider error
+
+
+def _one_day_errors(closes: pd.Series) -> pd.DatetimeIndex:
+    """Closes that jump over 10% and come straight back, as when a provider mixes up currencies.
+
+    Both neighbours must agree with each other far better than with the close between them.
+    """
+    known = closes.dropna()
+    before, after = known.shift(1), known.shift(-1)
+    jump = pd.concat([(known / before - 1).abs(), (known / after - 1).abs()], axis=1).min(axis=1, skipna=False)
+    return known.index[(jump > 0.10) & ((after / before - 1).abs() < jump / 4)]
 
 
 def _daily_prices_eur(
@@ -208,6 +231,8 @@ def _daily_prices_eur(
     if closes.empty:
         raise HistoryUnavailable(f"no price history for {symbol}")
     closes = closes.where((closes > 0) & (closes < float("inf")))
+    errors = _one_day_errors(closes)
+    closes = closes.drop(errors)
     sessions = closes.dropna().index
     if benchmark:
         # Only the opening day may use an earlier close.
@@ -224,7 +249,7 @@ def _daily_prices_eur(
     if benchmark and (closes.notna() & rates.isna()).any():
         raise FxError(f"Missing historical FX for benchmark {symbol}.")
     prices = closes * rates
-    return _Prices(prices.where((prices > 0) & (prices < float("inf"))), rates, sessions)
+    return _Prices(prices.where((prices > 0) & (prices < float("inf"))), rates, sessions, errors)
 
 
 def _daily_flows(

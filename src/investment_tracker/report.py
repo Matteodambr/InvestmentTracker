@@ -350,17 +350,16 @@ def _performance_table(rows: list[PeriodResult]) -> Table:
     table.add_column("Period")
     table.add_column("Gain", justify="right", no_wrap=True)
     table.add_column("Return on your money", justify="right")
-    table.add_column("Time-weighted return", justify="right")
     for name, _ in BENCHMARK_TICKERS.values():
         table.add_column(name, justify="right")
     for row in rows:
         style = _gain_loss_style(row.gain_eur)
         table.add_row(
             row.label, f"[{style}]{_fmt_money(row.gain_eur)}[/{style}]",
-            f"[{style}]{_fmt_pct(row.money_return_pct)}[/{style}]", _fmt_pct(row.return_pct),
-            *(_fmt_pct(row.benchmark_return_pct.get(key)) for key in BENCHMARK_TICKERS),
+            f"[{style}]{_fmt_pct(row.money_return_pct)}[/{style}]",
+            *(_fmt_pct(row.benchmark_money_return_pct.get(key)) for key in BENCHMARK_TICKERS),
         )
-    table.caption = "Compare the benchmarks with the time-weighted return, which ignores when money was added."
+    table.caption = "The other columns show the return if you had put the same money into that fund on the same days."
     return table
 
 

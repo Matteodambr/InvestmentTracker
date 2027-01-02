@@ -116,7 +116,9 @@ company and fund details for 7 days. Change this under `[refresh]` in `config.to
 <summary><b>ETF costs</b></summary>
 
 ETFs take their ongoing charge out of their price, so your values and returns already
-include it. The ETF charges view shows how much that is. It leaves out trading, custody
+include it. The ETF charges view shows how much that is, next to what each ETF
+has gained for you. To judge whether to keep an ETF, compare its annual rate with others that
+follow the same index, because the gain comes mostly from the market. It leaves out trading, custody
 and tax costs.
 
 Rates come from Yahoo when available. To add a missing rate or past rates, create
@@ -218,11 +220,9 @@ Replace `default` with the name of your portfolio if you gave it one.
   next purchases, so it is not counted twice and the figure never goes below zero.
 - **Return on your money** is your gain divided by the money you put in during the range
   plus the value of your holdings at its start.
-- **Time-weighted return** ignores how much money you had in at each moment, so it can be
-  compared with a fund. It is used in Performance and for every benchmark comparison. A good
-  year on a small early investment can make it much higher than the return on your money.
+- **Benchmark comparisons** show what you would have gained by putting the same money into
+  that fund on the same days. Benchmarks are funds in EUR, including their dividends.
 - The CSV has no cash balance, so returns cover your holdings only.
-- **Benchmarks** are funds in EUR, including their dividends.
 - **Country** uses only each fund's largest holdings. The rest is shown as Unknown.
 
 </details>

@@ -54,6 +54,12 @@ class PeriodResult:
     money_return_pct: float | None  # gain compared with the most money that was in at once
     return_pct: float | None  # time-weighted
     benchmark_return_pct: dict[str, float | None]
+    # The same money put into the benchmark on the same days. Comparable with money_return_pct.
+    benchmark_money_return_pct: dict[str, float | None]
+
+    def benchmark_gain_eur(self, key: str) -> float | None:
+        pct = self.benchmark_money_return_pct[key]
+        return None if pct is None else pct / 100 * (self.start_value_eur + self.money_in_eur)
 
 
 @dataclass(frozen=True)
@@ -106,6 +112,37 @@ def _benchmark_return(prices: pd.Series, start: pd.Timestamp, end: pd.Timestamp)
     return _known((last / first - 1) * 100)
 
 
+def gain_comparison(
+    frame: pd.DataFrame, prices: pd.Series, start: pd.Timestamp, end: pd.Timestamp
+) -> pd.DataFrame:
+    """Cumulative EUR gain, next to the same money put into a benchmark on the same days."""
+    days = frame.loc[start + pd.Timedelta(days=1) : end]
+    opening = frame["values"].get(start, 0.0)
+    added = money_put_in(days["purchases"], days["sales"])
+    price = prices.reindex(days.index)
+    units = (added.diff().fillna(added.iloc[0]) / price).cumsum()
+    if opening:
+        units += opening / prices.get(start, float("nan"))
+    result = pd.DataFrame({
+        "portfolio": days["gain"].cumsum(), "benchmark": units * price - opening - added,
+    })
+    return pd.concat([pd.DataFrame(0.0, index=[start], columns=result.columns), result])
+
+
+def _same_money_return(
+    prices: pd.Series, start: pd.Timestamp, end: pd.Timestamp, opening: float, added: pd.Series
+) -> float | None:
+    total = opening + added.iloc[-1]
+    if total <= 0:
+        return None
+    new = added.diff().fillna(added.iloc[0])
+    new = new[new > 0]
+    units = (new / prices.reindex(new.index)).sum(skipna=False) if len(new) else 0.0
+    if opening:
+        units += opening / prices.get(start, float("nan"))
+    return _known((units * prices.get(end, float("nan")) / total - 1) * 100)
+
+
 def measure(
     frame: pd.DataFrame, benchmarks: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp,
     *, label: str, complete: bool = True,
@@ -114,7 +151,8 @@ def measure(
     days = frame.loc[start + pd.Timedelta(days=1) : end]
     opening = frame["values"].get(start, 0.0)
     gain = _known(days["gain"].sum(skipna=False))
-    added = float(money_put_in(days["purchases"], days["sales"]).iloc[-1])
+    put_in = money_put_in(days["purchases"], days["sales"])
+    added = float(put_in.iloc[-1])
     money_in = opening + added
     return PeriodResult(
         label=label,
@@ -130,14 +168,10 @@ def measure(
         benchmark_return_pct={
             key: _benchmark_return(benchmarks[key], start, end) for key in benchmarks
         },
+        benchmark_money_return_pct={
+            key: _same_money_return(benchmarks[key], start, end, opening, put_in) for key in benchmarks
+        },
     )
-
-
-def yearly_rate(return_pct: float | None, start: pd.Timestamp, end: pd.Timestamp) -> float | None:
-    """The steady yearly growth that gives the same result."""
-    if return_pct is None or return_pct <= -100:
-        return None
-    return ((1 + return_pct / 100) ** (365.25 / (end - start).days) - 1) * 100
 
 
 def range_start(name: str, frame: pd.DataFrame, sessions: pd.DatetimeIndex) -> pd.Timestamp | None:
