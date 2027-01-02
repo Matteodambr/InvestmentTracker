@@ -1,10 +1,9 @@
 import sys
 
-import yfinance as yf
-
 from investment_tracker.allocation import fund_weight
+from investment_tracker.market import current_market, positive_price
 from investment_tracker.models import EnrichedPosition, Position
-from investment_tracker.quotes import QuoteBook, positive_price
+from investment_tracker.quotes import QuoteBook
 
 
 _ASSET_CLASS_LABELS = {
@@ -53,10 +52,13 @@ def enrich_positions(positions: list[Position], *, quotes: QuoteBook) -> list[En
         sector_weightings = None
         country_weightings = None
         if quote_type in _FUND_QUOTE_TYPES and quote.price_eur is not None:
-            ticker = yf.Ticker(position.symbol)
-            sector_weightings = _fetch_fund_sector_weightings(ticker, position.symbol)
+            fund = current_market().fund(position.symbol)
+            if fund is None:
+                print(f"Warning: could not fetch fund breakdown for {position.symbol}", file=sys.stderr)
+                fund = {"sector_weightings": {}, "top_holdings": []}
+            sector_weightings = _sector_weightings(fund["sector_weightings"])
             sector = "Unknown"
-            country_weightings = _fetch_fund_country_weightings(ticker, position.symbol, quotes)
+            country_weightings = _country_weightings(fund["top_holdings"])
 
         enriched.append(
             EnrichedPosition(
@@ -83,15 +85,7 @@ def enrich_positions(positions: list[Position], *, quotes: QuoteBook) -> list[En
     return enriched
 
 
-def _fetch_fund_sector_weightings(ticker: yf.Ticker, symbol: str) -> dict[str, float]:
-    try:
-        raw_weightings = ticker.funds_data.sector_weightings
-    except Exception as exc:
-        print(f"Warning: could not fetch sector breakdown for {symbol}: {exc}", file=sys.stderr)
-        return {}
-
-    if not isinstance(raw_weightings, dict):
-        return {}
+def _sector_weightings(raw_weightings: dict[str, object]) -> dict[str, float]:
     return {
         _SECTOR_LABELS.get(key, key): weight
         for key, raw in raw_weightings.items()
@@ -99,29 +93,22 @@ def _fetch_fund_sector_weightings(ticker: yf.Ticker, symbol: str) -> dict[str, f
     }
 
 
-def _fetch_fund_country_weightings(
-    ticker: yf.Ticker, symbol: str, quotes: QuoteBook
-) -> dict[str, float]:
+def _country_weightings(top_holdings: list[list]) -> dict[str, float]:
     """Approximate a fund's geographic exposure from its top holdings.
 
     yfinance only exposes the ~10 largest constituents, not the full holdings
     list, so most of a broad index fund's weight (the long tail of smaller
     holdings) is left as "Unknown" rather than guessed at.
     """
-    try:
-        top_holdings = ticker.funds_data.top_holdings
-    except Exception as exc:
-        print(f"Warning: could not fetch top holdings for {symbol}: {exc}", file=sys.stderr)
-        return {}
-
-    if top_holdings is None:
-        return {}
     weightings: dict[str, float] = {}
-    for holding_symbol, row in top_holdings.iterrows():
-        weight = fund_weight(row.get("Holding Percent"))
+    for symbol, raw in top_holdings:
+        weight = fund_weight(raw)
         if weight is None:
             continue
-        country = quotes.info(holding_symbol).get("country")
+        profile = current_market().profile(symbol)
+        country = profile.get("country")
+        if str(profile.get("symbol", symbol)).upper() != symbol.upper():
+            continue
         if not isinstance(country, str) or not country.strip():
             continue
         weightings[country] = weightings.get(country, 0.0) + weight

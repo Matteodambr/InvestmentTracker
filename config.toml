@@ -18,3 +18,13 @@ dividends_tax_rate = 0.26
 # false: each winning position is taxed on its own gain, ignoring losses
 #   elsewhere in the portfolio. Same example -> taxed on €1,000, not €600.
 offset_losses = true
+
+# MARKET DATA REFRESH
+# ============================================================================
+# mode: "auto" requests data older than the limits below, "manual" requests only
+#   what has never been stored, "offline" requests nothing.
+#   --refresh and --offline override this for a single run.
+[refresh]
+mode = "auto"
+quotes_max_age_minutes = 15
+metadata_max_age_days = 7

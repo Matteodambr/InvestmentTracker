@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict
-from datetime import date
+from datetime import date, datetime
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -11,9 +11,11 @@ import pandas as pd
 
 from investment_tracker.engine import History, PortfolioReport, REPORT_ZONE
 from investment_tracker.history import BENCHMARK_TICKERS
+from investment_tracker.store import Store
 
 FORMAT = "investment-tracker"
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
+_READABLE_VERSIONS = {"0.1", "1.0", SCHEMA_VERSION}
 CALCULATION_VERSION = "1.0"
 
 
@@ -82,6 +84,10 @@ def snapshot(result: PortfolioReport) -> dict:
         "last_trade_date": _trade_day(trades[-1][1].trade_date),
         "valuation_at": report.as_of.isoformat(),
         "generated_at": result.generated_at.isoformat(),
+        "data_freshness": {
+            key: value.isoformat() if isinstance(value, datetime) else value
+            for key, value in asdict(result.freshness).items()
+        },
         "simulated": report.simulated,
         "applied_splits": [
             {"symbol": s.symbol, "effective_date": s.effective_date.isoformat(), "ratio": str(s.ratio)}
@@ -171,7 +177,7 @@ def _previous_report(path: Path, alias: str) -> dict | None:
         previous = json.loads(path.read_text(encoding="utf-8"))
         if (
             previous["format"] == FORMAT
-            and previous["schema_version"] in {"0.1", SCHEMA_VERSION}
+            and previous["schema_version"] in _READABLE_VERSIONS
             and previous.get("portfolio_alias", "default") == alias
             and isinstance(previous["quality"]["baseline_eligible"], bool)
             and isinstance(previous["simulated"], bool)
@@ -193,6 +199,16 @@ def _needs_separate_file(previous: dict | None, data: dict) -> bool:
     if data["quality"]["status"] == "failed" and previous["quality"].get("status") != "failed":
         return True
     return bool(previous.get("history", {}).get("daily")) and data["history"]["daily"] is None
+
+
+def record_valuation(store: Store, data: dict) -> None:
+    """Keep the best valuation of each day. Simulations and incomplete values stay out."""
+    if data["simulated"] or data["quality"]["valuation_status"] != "complete":
+        return
+    alias = data["portfolio_alias"]
+    day = datetime.fromisoformat(data["valuation_at"]).astimezone(REPORT_ZONE).date()
+    if not _needs_separate_file(store.valuation(alias, day), data):
+        store.save_valuation(alias, day, data)
 
 
 def write_snapshot(path: Path, data: dict) -> Path:

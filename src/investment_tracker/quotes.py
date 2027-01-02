@@ -5,9 +5,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import yfinance as yf
-
 from investment_tracker.fx import MAX_LOOKBACK, FxError, quote_unit
+from investment_tracker.market import current_market, market_time, positive_price
 
 
 @dataclass(frozen=True)
@@ -18,30 +17,6 @@ class Quote:
     price_eur: float | None = None
     eur_rate: float | None = None
     issues: tuple[str, ...] = ()
-
-
-def positive_price(value: object) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        price = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return price if 0 < price < float("inf") else None
-
-
-def _market_time(value: object) -> datetime | None:
-    """Yahoo normally supplies epoch seconds. Never assume a local time zone."""
-    try:
-        if isinstance(value, str) and not value.isdigit():
-            value = datetime.fromisoformat(value)
-        if isinstance(value, datetime):
-            return value.astimezone(UTC) if value.utcoffset() is not None else None
-        if not isinstance(value, bool):
-            return datetime.fromtimestamp(float(value), UTC)
-    except (TypeError, ValueError, OverflowError, OSError):
-        pass
-    return None
 
 
 class QuoteBook:
@@ -58,12 +33,7 @@ class QuoteBook:
             return {}
         key = symbol.upper()
         if key not in self._info:
-            try:
-                info = yf.Ticker(key).info
-            except Exception:
-                info = {}
-            if not isinstance(info, dict):
-                info = {}
+            info = current_market().quote(key)
             if str(info.get("symbol", key)).upper() != key:
                 # Retain evidence of the mismatch, never another listing's metadata.
                 info = {"symbol": info["symbol"]}
@@ -89,7 +59,7 @@ class QuoteBook:
             return None, None, f"{label} unavailable"
         if str(info.get("symbol", symbol)).upper() != symbol.upper():
             return None, None, f"{label} ticker mismatch"
-        at = _market_time(info.get("regularMarketTime"))
+        at = market_time(info.get("regularMarketTime"))
         if at is None:
             return None, None, f"{label} timestamp missing or invalid"
         if at > self.as_of:

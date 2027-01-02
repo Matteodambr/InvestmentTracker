@@ -69,6 +69,16 @@ commissions unchanged. Trades on the split date already use the new units. Use
 `0.1` for a one-for-ten reverse split. Repeat the flag for multiple events.
 Applying the same adjustment to corrected lots would double-count the split.
 
+The tracker compares earlier trade prices with split-adjusted closes. It stays silent
+if the export already reflects the split, names the option to add if it does not, and
+asks you to check if the prices settle neither. To keep a confirmed split, create
+`~/.local/share/investment-tracker/portfolios.toml` with a table for each portfolio alias:
+
+```toml
+[default]
+apply_splits = ["ACME:20240603:2"]
+```
+
 ## Valuation quality and private JSON
 
 To print the valuation and save a local JSON report without Chrome, run
@@ -90,7 +100,7 @@ Each observation can be earlier. The CSV does not establish an export timestamp.
 | Valuation status | Meaning |
 |---|---|
 | Complete | No detected issues with the current valuation and gain inputs. |
-| Partial | Check the issues. Unavailable amounts appear as `n/a` or JSON `null`. A missing price withholds portfolio value, weights and allocation tables. |
+| Partial | Check the issues. Unavailable amounts appear as `n/a` or JSON `null`. A failed refresh also makes the status partial, although amounts from stored data remain. A missing price withholds portfolio value, weights and allocation tables. |
 | Failed | No real open holding could be priced. The CLI exits with an error and skips PDF generation. A fully sold portfolio can still report gains. |
 
 PDF and JSON reports include daily history by default. Use `--no-history` to skip
@@ -102,7 +112,7 @@ uv run investment-tracker --no-pdf --json report.json --portfolio-alias personal
 uv run investment-tracker --no-pdf --json current.json --no-history
 ```
 
-The [version 1.0 report format](docs/report-schema.md) includes transactions,
+The [version 1.1 report format](docs/report-schema.md) includes transactions,
 allocations, quote and FX timestamps, daily values and data quality. The overall
 report can be partial even when every holding has a price. Check
 `quality.valuation_status` and `history.status` separately. For instance, a
@@ -112,6 +122,33 @@ An eligible report is protected from incomplete or simulated replacements. The
 CLI writes those to sibling files such as `report.partial.json`. A shorter
 valuation-only run similarly preserves an eligible report with history.
 Use a different path for another alias. Invalid CSVs stop before report generation.
+
+## Stored data, refresh and offline use
+
+The tracker keeps market data, validated exports and one valuation per day in
+`~/.local/share/investment-tracker/` (or under `$XDG_DATA_HOME`), readable only by your
+user. Nothing in it is uploaded. To start again, move the directory away.
+
+```sh
+uv run investment-tracker --no-pdf             # refresh whatever is out of date
+uv run investment-tracker --no-pdf --refresh   # refresh now
+uv run investment-tracker --no-pdf --offline   # no requests
+```
+
+Quotes, FX and recent daily closes refresh after 15 minutes, dividends and splits after
+12 hours, and company and fund details after 7 days. Change the policy under `[refresh]`
+in `config.toml`. Daily history downloads once and then extends. If a split or dividend
+has rescaled earlier closes, that series is downloaded again in full.
+
+A run that makes no quote request uses the time the stored quotes were collected as its
+valuation time, so repeating it gives the same figures. The second line of the report
+shows the oldest data of each kind. New prices do not show whether your trades changed.
+
+- **Failed refresh.** Earlier data stays in use, and a warning names what is out of date.
+  The report becomes partial.
+- **Invalid, incomplete or missing export.** The run stops and shows where the last
+  valid export is kept. Pass that path with `--file` to use it.
+- **Saved valuations.** Only complete, non-simulated valuations are kept.
 
 ## Configuring tax rates
 

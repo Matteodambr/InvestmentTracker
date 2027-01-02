@@ -1,4 +1,4 @@
-# InvestmentTracker report format 1.0
+# InvestmentTracker report format 1.1
 
 The CLI and Python callers consume the same report. Use
 `investment_tracker.engine.build_report(raw_csv_bytes, taxes=tax_config)`
@@ -11,12 +11,13 @@ The report contains private transactions. Keep it outside version control.
 | Field | Meaning |
 | --- | --- |
 | `format` | Always `investment-tracker` |
-| `schema_version` | String `1.0`. Readers should reject unknown major versions and tolerate extra fields within a major version. |
+| `schema_version` | String `1.1`. Version 1.1 adds `data_freshness`. Readers should reject unknown major versions and tolerate extra fields within a major version. |
 | `calculation_version` | Version of the financial definitions, independent of the installed `tracker_version` |
 | `portfolio_alias`, `input_sha256` | Local portfolio label and checksum of the original CSV bytes |
 | `base_currency`, `report_timezone` | EUR and Europe/Rome |
 | `input_read_at`, `valuation_at`, `generated_at` | UTC timestamps for reading the input, freezing the spot observations and completing the report |
 | `exported_at` | Null when the source provides no export timestamp |
+| `data_freshness` | Refresh mode, when this export was first received, and the oldest data of each kind. `quotes_at` and `fx_at` are market times. Fields ending in `_checked_at` record successful requests. Null means the report did not need that data, or that stored history was already final. |
 | `last_trade_date` | Last real trade in the export, as an ISO calendar date |
 
 Amounts are in euros unless identified otherwise. `totals_eur` rounds to two
@@ -76,7 +77,9 @@ remain null until their methods and data requirements are supported.
 covers current pricing and accounting. Check `issues`, `unavailable_metrics`
 and `unassigned_symbols` before using totals. A failed valuation means no real
 open holding could be priced. A partial report retains usable figures.
-Only complete, non-simulated reports have `baseline_eligible` set to true.
+`baseline_eligible` requires a complete valuation without simulated purchases, and
+history that is available or was not requested. An unavailable matched benchmark makes
+the report partial but does not affect eligibility, as it is a hypothetical comparison.
 
 Use the same alias, calculation definitions and compatible coverage when
 comparing reports. Provisional 0.1 files are recognised for output protection

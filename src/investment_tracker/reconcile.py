@@ -7,7 +7,8 @@ import pandas as pd
 from rich.console import Console
 from rich.table import Table
 
-from investment_tracker.fx import FxError, eur_rate_on_date, get_currency, report_fx_cache
+from investment_tracker.fx import FxError, eur_rate_on_date, get_currency
+from investment_tracker.market import market_session
 
 _CURRENCY_SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CHF": "CHF "}
 
@@ -28,7 +29,7 @@ class BuyLot:
     avg_price_native: float  # avg_price_eur converted to the native trading currency
 
 
-@report_fx_cache()
+@market_session()
 def parse_trade_republic_buys(csv_path: Path) -> list[BuyLot]:
     """Read a Trade Republic transaction export and return one BuyLot per
     logical purchase: BUY rows for the same symbol executed in the same

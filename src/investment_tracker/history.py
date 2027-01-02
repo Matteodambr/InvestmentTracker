@@ -1,12 +1,12 @@
 import sys
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from math import isclose, isfinite
 
 import pandas as pd
-import yfinance as yf
 
 from investment_tracker.fx import MAX_LOOKBACK, FxError, daily_eur_rates, get_currency
+from investment_tracker.market import MarketDataError, current_market
 from investment_tracker.models import Transaction
 
 # Benchmark slug -> (display name, EUR/GBP-listed UCITS ETF ticker with deep
@@ -183,16 +183,13 @@ def _daily_prices_eur(
 ) -> pd.Series:
     # Portfolio values use split-adjusted closes without dividend adjustments.
     # Preserve the existing adjusted benchmark series and its trading-day gaps.
-    hist = yf.Ticker(symbol).history(
-        start=days[0].date() if benchmark else days[0].date() - MAX_LOOKBACK,
-        end=days[-1].date() + timedelta(days=1),
-        auto_adjust=benchmark,
-    )
-    if hist is None or hist.empty or "Close" not in hist:
+    start = days[0].date() if benchmark else days[0].date() - MAX_LOOKBACK
+    try:
+        closes = current_market().closes(symbol, start, days[-1].date(), adjusted=benchmark)
+    except MarketDataError as exc:
+        raise HistoryUnavailable(str(exc)) from exc
+    if closes.empty:
         raise HistoryUnavailable(f"no price history for {symbol}")
-    closes = pd.to_numeric(hist["Close"], errors="coerce").astype(float)
-    closes.index = pd.to_datetime(closes.index).tz_localize(None).normalize()
-    closes = closes[~closes.index.duplicated(keep="last")].sort_index()
     closes = closes.where((closes > 0) & (closes < float("inf")))
     if benchmark:
         closes = closes.reindex(days)
