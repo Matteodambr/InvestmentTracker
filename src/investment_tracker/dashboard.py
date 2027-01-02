@@ -1,5 +1,7 @@
 """Local interactive view of one calculated report. Filters never request market data."""
 
+import logging
+import socket
 import sys
 import threading
 import webbrowser
@@ -12,6 +14,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
 from dash.dash_table.Format import Format, Group, Scheme, Sign
 from flask import abort, request
+from werkzeug.serving import make_server
 
 from investment_tracker import performance as perf
 from investment_tracker.allocation import build_allocations
@@ -23,6 +26,7 @@ from investment_tracker.updates import release_url
 
 _PORTFOLIO, _BENCHMARK, _CONTEXT = "#1764ae", "#c06020", "#62758a"
 _INK, _MUTED, _LINE, _NEUTRAL = "#172b40", "#506277", "#dce4ec", "#eef1f4"
+_FIRST_PORT = 8050
 _TABS = ("Overview", "Holdings", "Performance", "Allocation", "Fund charges")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # Zooming into one period also shows it in smaller steps.
@@ -643,16 +647,36 @@ def create_app(
     return app
 
 
+def _reserve_port(port: int | None) -> socket.socket:
+    """Claim the address before loading, so the browser never opens another program's page."""
+    for candidate in [port] if port is not None else range(_FIRST_PORT, _FIRST_PORT + 20):
+        try:
+            return socket.create_server(("127.0.0.1", candidate))
+        except OSError:
+            continue
+    raise ValueError(
+        f"Port {port} is not available. Choose another with --port." if port is not None
+        else "No local port is available for the dashboard. Choose one with --port."
+    )
+
+
 def serve(
-    load: Callable[[str | None], PortfolioReport], *, initial_mode: str | None, port: int, open_browser: bool,
-    update: str | None = None,
+    load: Callable[[str | None], PortfolioReport], *, initial_mode: str | None, port: int | None,
+    open_browser: bool, update: str | None = None,
 ) -> None:
-    report = load(initial_mode)
-    if report.status == "failed":
-        raise ValueError("No open holding could be valued, so there is nothing to show.")
-    app = create_app(report, load, update)
-    address = f"http://127.0.0.1:{port}"
-    print(f"Dashboard at {address}. Press Ctrl+C to stop.", file=sys.stderr)
-    if open_browser:
-        threading.Timer(1, webbrowser.open, [address]).start()
-    app.run(host="127.0.0.1", port=port, debug=False)
+    with _reserve_port(port) as listener:
+        print("Loading your portfolio. The first time can take about 30 seconds.", file=sys.stderr)
+        report = load(initial_mode)
+        if report.status == "failed":
+            raise ValueError("No open holding could be valued, so there is nothing to show.")
+        app = create_app(report, load, update)
+        logging.getLogger("werkzeug").setLevel(logging.ERROR)
+        number = listener.getsockname()[1]
+        server = make_server("127.0.0.1", number, app.server, threaded=True, fd=listener.fileno())
+        address = f"http://127.0.0.1:{number}"
+        opened = open_browser and webbrowser.open(address)
+        print(
+            f"Your dashboard is {'open in your browser' if opened else 'ready'}: {address}\n"
+            "Keep this window open while you use it. Press Ctrl+C to stop.", file=sys.stderr,
+        )
+        server.serve_forever()

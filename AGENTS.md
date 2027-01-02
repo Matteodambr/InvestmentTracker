@@ -1,6 +1,6 @@
 # InvestmentTracker: agent instructions
 
-Python CLI that turns a Yahoo Finance portfolio export into a report (terminal and PDF). Run commands from the repository root with `uv`. See `README.md` for full usage.
+Python CLI that turns a Yahoo Finance portfolio export into a report (terminal and PDF). Run commands from the repository root with `uv`. See `docs/guide.md` for full usage. Keep `README.md` short: load a CSV, open the dashboard.
 
 ## What requests mean
 

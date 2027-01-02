@@ -80,7 +80,7 @@ def main() -> None:
         "--dashboard", action="store_true",
         help="Explore the report in a local browser page. Writes no PDF or JSON file.",
     )
-    parser.add_argument("--port", type=int, default=8050, help="Local dashboard port (default: 8050).")
+    parser.add_argument("--port", type=int, help="Local dashboard port. Defaults to the first free one from 8050.")
     parser.add_argument(
         "--no-browser", action="store_true", help="Start the dashboard without opening a browser."
     )
