@@ -158,6 +158,7 @@ def snapshot(result: PortfolioReport) -> dict:
                 "type": trade.txn_type, "quantity": trade.quantity,
                 "price_eur": trade.price_eur, "commission_eur": trade.commission_eur,
                 "fx_issue": trade.fx_issue,
+                "cost_eur": trade.cost_eur, "realized_gain_eur": trade.realized_gain_eur,
             }
             for symbol, trade in trades
         ],

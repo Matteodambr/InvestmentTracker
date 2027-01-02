@@ -68,6 +68,7 @@ def build_positions_and_transactions(
             if commission:
                 commission = commission * fx_rate if fx_rate is not None else None
 
+            sold_cost = gain = None
             if trade.txn_type == "BUY":
                 quantity += trade.quantity
                 if total_cost is None or price is None or commission is None:
@@ -80,10 +81,9 @@ def build_positions_and_transactions(
                 if total_cost is not None and trade.quantity < quantity:
                     sold_cost = total_cost * trade.quantity / quantity
                     total_cost -= sold_cost
-                if realized_gain is None or sold_cost is None or price is None or commission is None:
-                    realized_gain = None
-                else:
-                    realized_gain += trade.quantity * price - commission - sold_cost
+                if sold_cost is not None and price is not None and commission is not None:
+                    gain = trade.quantity * price - commission - sold_cost
+                realized_gain = None if realized_gain is None or gain is None else realized_gain + gain
                 quantity -= trade.quantity
                 if not quantity:
                     # A later purchase establishes a fresh basis, even after an unknown one.
@@ -97,6 +97,8 @@ def build_positions_and_transactions(
                     price_eur=float(price) if price is not None else None,
                     commission_eur=float(commission) if commission is not None else None,
                     fx_issue=fx_issue,
+                    cost_eur=float(sold_cost) if sold_cost is not None else None,
+                    realized_gain_eur=float(gain) if gain is not None else None,
                 )
             )
 

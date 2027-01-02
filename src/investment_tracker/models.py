@@ -20,6 +20,9 @@ class Transaction:
     price_eur: float | None = 0.0  # per-share price, in EUR
     commission_eur: float | None = 0.0
     fx_issue: str | None = None
+    # Sales only, at average cost. None when a EUR price is missing.
+    cost_eur: float | None = None
+    realized_gain_eur: float | None = None
 
 
 @dataclass

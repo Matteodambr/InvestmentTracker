@@ -67,10 +67,9 @@ def _complete_sum(values: Iterable[float | None]) -> float | None:
     return fsum(amount for amount in amounts if amount is not None)
 
 
-def _after_tax(gain: float | None, rate: float) -> float | None:
-    if gain is None:
-        return None
-    return gain - max(0, gain) * rate
+def after_tax(gain, rate: float):
+    """Tax is due on gains only. Accepts an amount, None, or a pandas object of amounts."""
+    return None if gain is None else gain - gain * (gain > 0) * rate
 
 
 def by_year(income: dict[date, float] | None) -> dict[int, float] | None:
@@ -92,16 +91,16 @@ def calculate_totals(
     unrealized = _complete_sum(p.gain_loss for p in positions)
     rate = taxes.capital_gains_tax_rate
     if taxes.offset_losses:
-        unrealized_net = _after_tax(unrealized, rate)
+        unrealized_net = after_tax(unrealized, rate)
     else:
-        unrealized_net = _complete_sum(_after_tax(p.gain_loss, rate) for p in positions)
+        unrealized_net = _complete_sum(after_tax(p.gain_loss, rate) for p in positions)
     liquidation = None
     if market is not None and unrealized is not None and unrealized_net is not None:
         liquidation = market - (unrealized - unrealized_net)
 
     # Realized gains and dividends belong to the full ledger, even after liquidation.
     sold = _complete_sum(realized.values())
-    sold_net = _complete_sum(_after_tax(gain, rate) for gain in realized.values())
+    sold_net = _complete_sum(after_tax(gain, rate) for gain in realized.values())
     gross_income = _complete_sum(income.values())
     net_income = _complete_sum(
         None if amount is None else amount * taxes.dividend_share_kept(countries.get(symbol))

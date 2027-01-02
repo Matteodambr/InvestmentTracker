@@ -12,6 +12,7 @@ need it.
 - The filters at the top apply to every view. Filtered values are labelled as subtotals.
 - In Performance, click a bar to zoom into that period. In Holdings, click a row to see
   its trades and its value while you held it.
+- Realised gains lists every sale and its result, and shows when paper gains became final.
 - Drag a CSV anywhere on the page to show it. It is checked first, so a damaged file never
   replaces your current report.
 - **Refresh now** gets current prices, and reads a newer CSV if you put one in the `data`
@@ -101,8 +102,9 @@ Edit `config.toml`. The defaults are the Italian 26%.
 - `stamp_duty_rate` is the yearly *imposta di bollo* on your holdings (0.2%). Set it to 0 if
   your bank does not charge it.
 
-**Gain after tax** on the dashboard is what would be left if you sold everything today. It is an
-estimate: withholding in other countries is not included, and your bank may calculate some
+**Gain after tax** on the dashboard is what would be left of the gain in the selected range if
+you sold everything at the end of it. Tax on sales is counted for each instrument separately,
+without carrying losses over to others. It is an estimate: withholding in other countries is not included, and your bank may calculate some
 taxes differently.
 
 </details>
@@ -220,6 +222,11 @@ Replace `default` with the name of your portfolio if you gave it one.
 - **Cost** is the average purchase cost, including recorded fees.
 - **Exchange rates** are those of the day of each trade or dividend.
 - **Gains** include positions you have sold. Market value covers open ones only.
+- **Realised gain** comes from what you sold: proceeds after fees, minus the average cost of
+  those shares. **Unrealised gain** is the value of what you still own minus its cost.
+- Realised gain, unrealised gain and dividends, minus stamp duty, add up to your gain after
+  tax. In a shorter range, each is its change over that range. Selling at a profit moves the
+  profit from unrealised to realised, so the unrealised part can fall without a loss.
 - **Dividends** are estimated before tax from the shares you held. They are not confirmed
   payments.
 - **Money put in** is the new money you added. Money from a sale is assumed to pay for your

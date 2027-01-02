@@ -72,7 +72,7 @@ def build_portfolio_history(
     rates_by_currency: dict[str, pd.Series] = {}
 
     shares_by_symbol = _daily_shares_by_symbol(transactions_by_symbol, days)
-    purchases, sales = _daily_flows(transactions_by_symbol, days)
+    purchases, sales, sold_cost = _daily_flows(transactions_by_symbol, days)
     values, fx_gains = {}, {}
     sessions = pd.DatetimeIndex([])
     notices = []
@@ -110,6 +110,7 @@ def build_portfolio_history(
         values=pd.DataFrame(values, index=days),
         purchases=purchases,
         sales=sales,
+        sold_cost=sold_cost,
         income=pd.DataFrame({
             symbol: income_by_day(income_by_symbol.get(symbol), days) for symbol in values
         }, index=days),
@@ -254,10 +255,10 @@ def _daily_prices_eur(
 
 def _daily_flows(
     transactions_by_symbol: dict[str, list[Transaction]], days: pd.DatetimeIndex
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Returns purchases including fees, and sale proceeds after fees, by day and symbol."""
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Purchases including fees, sale proceeds after fees, and the cost of what was sold."""
     purchases = pd.DataFrame(0.0, index=days, columns=list(transactions_by_symbol))
-    sales = purchases.copy()
+    sales, sold_cost = purchases.copy(), purchases.copy()
     for symbol, transactions in transactions_by_symbol.items():
         for txn in transactions:
             day = pd.Timestamp(_parse_trade_date(txn.trade_date))
@@ -270,7 +271,11 @@ def _daily_flows(
             if not isfinite(amount):
                 raise HistoryUnavailable(f"invalid EUR cash flow for {symbol} on {day.date()}")
             (purchases if buying else sales).loc[day, symbol] += amount
-    return purchases, sales
+            if not buying:
+                if txn.cost_eur is None:
+                    raise HistoryUnavailable(f"cost of the shares sold unavailable for {symbol} on {day.date()}")
+                sold_cost.loc[day, symbol] += txn.cost_eur
+    return purchases, sales, sold_cost
 
 
 def _replicate_contribution_growth(

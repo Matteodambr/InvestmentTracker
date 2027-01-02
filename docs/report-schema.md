@@ -35,7 +35,9 @@ A null amount indicates that it cannot be determined. Zero is a known value.
   `fx_at` is expected for an EUR quote.
 - `transactions` includes closed holdings. Each row has a symbol, trade date,
   BUY or SELL type, positive quantity, EUR unit price, commission and any FX
-  issue. Applied splits change earlier share units and prices.
+  issue. Sales also have `cost_eur`, the average cost of the shares sold, and
+  `realized_gain_eur`, before tax. Both were added in 1.5.0 and are null for
+  purchases or when unknown. Applied splits change earlier share units and prices.
   `applied_splits` records the effective dates and decimal factors as strings.
   `detected` is true if the tracker inferred the split from trade prices, and false
   if the user supplied it.

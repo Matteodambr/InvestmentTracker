@@ -10,6 +10,9 @@ from datetime import date, timedelta
 
 import pandas as pd
 
+from investment_tracker.config import TaxConfig
+from investment_tracker.valuation import after_tax
+
 RESOLUTIONS = {"Daily": "D", "Weekly": "W", "Monthly": "M", "Quarterly": "Q", "Yearly": "Y"}
 RANGES = ("1D", "1W", "1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "All")
 _OFFSETS = {
@@ -30,6 +33,7 @@ class SymbolHistory:
     values: pd.DataFrame
     purchases: pd.DataFrame
     sales: pd.DataFrame
+    sold_cost: pd.DataFrame  # average cost of the shares sold
     income: pd.DataFrame
     fx_gains: pd.DataFrame
 
@@ -72,6 +76,24 @@ class Contribution:
 
 
 @dataclass(frozen=True)
+class GainParts:
+    """Cumulative EUR by day: realized, unrealized, dividends, stamp_duty and their total.
+
+    Stamp duty is negative, and appears only after tax.
+    """
+
+    before_tax: pd.DataFrame
+    after_tax: pd.DataFrame
+
+    def change(self, start: pd.Timestamp, end: pd.Timestamp) -> tuple[dict, dict]:
+        """Each part before and after tax, between two closes. None when unknown."""
+        return tuple(
+            {name: _known(value) for name, value in growth(frame, start, end).iloc[-1].items()}
+            for frame in (self.before_tax, self.after_tax)
+        )
+
+
+@dataclass(frozen=True)
 class DividendSummary:
     """Estimated gross dividends of the symbols whose dividend data is available."""
 
@@ -107,6 +129,41 @@ def daily_frame(history: SymbolHistory) -> pd.DataFrame:
     # Without holdings there is nothing to earn a return on, so the index stands still.
     frame["return"] = (frame["gain"] / invested.where(invested > 0)).where(invested > 0, 0.0)
     return frame
+
+
+def gain_parts(history: SymbolHistory, taxes: TaxConfig, kept: dict[str, float]) -> GainParts:
+    """Split the gain by origin, taxed as if everything held were sold at each day's close.
+
+    The tax rules are those of valuation.calculate_totals. kept is the share of each
+    symbol's dividends left after tax.
+    """
+    rate = taxes.capital_gains_tax_rate
+    realized = (history.sales - history.sold_cost).cumsum()
+    basis = (history.purchases - history.sold_cost).cumsum()
+    unrealized = (history.values - basis).where(history.values > 0, 0.0)
+    total = unrealized.sum(axis=1)
+    income = history.income
+    before = pd.DataFrame({
+        "realized": realized.sum(axis=1), "unrealized": total,
+        "dividends": income.sum(axis=1, skipna=False).cumsum(), "stamp_duty": 0.0,
+    })
+    after = pd.DataFrame({
+        "realized": after_tax(realized, rate).sum(axis=1),
+        "unrealized": after_tax(total, rate) if taxes.offset_losses
+        else after_tax(unrealized, rate).sum(axis=1),
+        "dividends": (income * pd.Series(kept)[income.columns]).sum(axis=1, skipna=False).cumsum(),
+        "stamp_duty": -_daily_stamp_duty(history.values, taxes.stamp_duty_rate).cumsum(),
+    })
+    for frame in (before, after):
+        frame["total"] = frame.sum(axis=1, skipna=False)
+    return GainParts(before, after)
+
+
+def growth(cumulative: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
+    """Daily change since the close on start, which is the first row."""
+    opening = cumulative.loc[start] if start in cumulative.index else 0.0
+    days = cumulative.loc[start + pd.Timedelta(days=1) : end] - opening
+    return pd.concat([pd.DataFrame(0.0, index=[start], columns=cumulative.columns), days])
 
 
 def _benchmark_return(prices: pd.Series, start: pd.Timestamp, end: pd.Timestamp) -> float | None:
@@ -285,8 +342,11 @@ def dividend_summary(
 
 def stamp_duty(values: pd.DataFrame, rate: float) -> float:
     """Yearly duty on the holdings, added up over the days they were held."""
-    daily = values.sum(axis=1)
-    return float((daily * rate / (365 + daily.index.is_leap_year)).sum())
+    return float(_daily_stamp_duty(values, rate).sum())
+
+
+def _daily_stamp_duty(values: pd.DataFrame, rate: float) -> pd.Series:
+    return values.sum(axis=1) * rate / (365 + values.index.is_leap_year)
 
 
 def income_by_day(income: dict[date, float] | None, days: pd.DatetimeIndex) -> pd.Series:

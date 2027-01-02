@@ -1,6 +1,6 @@
 [project]
 name = "investment-tracker"
-version = "1.4.0"
+version = "1.5.0"
 description = "Private portfolio reports and a local dashboard from a Yahoo Finance export"
 readme = "README.md"
 authors = [

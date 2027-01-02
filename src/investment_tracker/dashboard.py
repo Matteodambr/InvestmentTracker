@@ -8,6 +8,7 @@ import threading
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 from importlib.metadata import version
 
 import pandas as pd
@@ -20,19 +21,19 @@ from werkzeug.serving import make_server
 from investment_tracker import performance as perf
 from investment_tracker.allocation import build_allocations
 from investment_tracker.charges import FUND_CLASSES, FundCharge, calculate_charges, cost_by_day
-from investment_tracker.config import TaxConfig
 from investment_tracker.discovery import NoPortfolioError
 from investment_tracker.engine import REPORT_ZONE, PortfolioReport, totals_for
 from investment_tracker.history import BENCHMARK_TICKERS
+from investment_tracker.models import Transaction
 from investment_tracker.report import freshness_line
 from investment_tracker.updates import release_url
-from investment_tracker.valuation import Totals
+from investment_tracker.valuation import after_tax
 
 _PORTFOLIO, _BENCHMARK, _CONTEXT = "#1764ae", "#c06020", "#62758a"
 _GAIN, _LOSS = "#1a7340", "#b3261e"
 _INK, _MUTED, _LINE, _NEUTRAL = "#172b40", "#506277", "#dce4ec", "#eef1f4"
 _FIRST_PORT = 8050
-_TABS = ("Overview", "Holdings", "Performance", "Allocation", "Dividends", "ETF charges")
+_TABS = ("Overview", "Holdings", "Performance", "Realised gains", "Allocation", "Dividends", "ETF charges")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # Zooming into one period also shows it in smaller steps.
 _FINER = {"Yearly": "Monthly", "Quarterly": "Weekly", "Monthly": "Daily", "Weekly": "Daily", "Daily": "Daily"}
@@ -42,13 +43,17 @@ _HINTS = {
     "Money put in": "New money you added in the selected range. When you sell, that money is assumed to pay for "
     "your next purchases, so it is not counted twice and this never goes below zero.",
     "Gain": "How much your investments have earned in the selected range: price changes on what you hold, "
-    "profit or loss on what you sold, and dividends before tax.",
-    "Gain after tax": "What would be left of your whole gain if you sold everything today. It is always counted "
-    "from your first purchase, whatever range is selected. The table below shows how it is worked out. Your bank "
-    "may calculate some taxes differently.",
-    "From gain to gain after tax": "Tax on sales is already paid. Tax on what you still hold is due only when you "
-    "sell. Stamp duty is a yearly tax on the value of your holdings, usually taken from your cash account. You "
-    "can change every rate in config.toml.",
+    "profit or loss on what you sold, and dividends. This is before tax.",
+    "Gain after tax": "What is left of the gain in the selected range after all taxes, if you sold everything at "
+    "the end of it. The panel below shows how it is worked out. Your bank may calculate some taxes differently.",
+    "What you keep after tax": "Realised gain is final: you have sold, and the tax on it is due. Unrealised gain is "
+    "still on paper: it changes with prices, and its tax is due only when you sell. Together with dividends and "
+    "stamp duty they make up your gain after tax. You can change every rate in config.toml.",
+    "Change in unrealised gain": "How much the gain on what you still own has changed in the selected range, after "
+    "the tax you would pay if you sold. When you sell at a profit, that profit moves to the realised gain, so this "
+    "can be negative even if you lost nothing.",
+    "Dividends": "Estimated cash dividends in the selected range, after tax.",
+    "Stamp duty": "A yearly tax on the value of your holdings, usually taken from your cash account.",
     "Return on your money": "Your gain divided by the money you put in during the range plus what your holdings "
     "were worth at its start. This is the best answer to \"how much have I made?\"",
     "Compared with": "How much more or less you have gained than if you had put the same money into this fund on "
@@ -57,8 +62,16 @@ _HINTS = {
     "Value and money put in": "While all your money is invested, the gap between the lines is your gain, apart "
     "from dividends. After a sale, the value drops until you buy again, because your CSV does not show cash. The "
     "money you put in stays the same.",
-    "Unrealised gain": "Profit or loss on what you still own. It becomes real only when you sell.",
-    "Realised gain": "Profit or loss on what you have already sold, before tax.",
+    "Unrealised gain": "Profit or loss on what you still own, after the tax you would pay if you sold. It becomes "
+    "real only when you sell.",
+    "Realised gain": "Profit or loss on what you have already sold, after tax. Later price changes no longer affect "
+    "it.",
+    "Realised and unrealised gain over time": "Both after tax, counted from the start of the selected range. When "
+    "you sell at a profit, the realised line rises and the unrealised line falls.",
+    "Realised gain by period": "Profit or loss after tax on what you sold in each period.",
+    "Sales": "Cost is the average price you paid for the shares, with fees. Proceeds are after fees. Tax is counted "
+    "on each instrument's sales together, so a loss gives back tax counted on its earlier gains.",
+    "Sold positions": "Instruments you no longer own. Their result is final.",
     "Your gain": "Your total gain in euros, next to what you would have gained by putting the same money into the "
     "benchmark fund on the same days. Where your line is higher, your choices did better than the fund.",
     "Return by period": "Your gain in each period divided by the money you had in, next to the same money in the "
@@ -94,7 +107,8 @@ _HINTS = {
     "ETFs": "Charges % of gain is the part of each ETF's growth that went to charges. It shows the cost in "
     "proportion, but not whether to keep an ETF: the gain comes mostly from the market. For that, compare its "
     "annual rate with other ETFs that follow the same index. It is empty when an ETF has not gained.",
-    "Open holdings": "Green is worth more than you paid, red is worth less. Dividends are not included in this.",
+    "Open holdings": "Green is worth more than you paid, red is worth less. Dividends are not included in this. "
+    "Unrealised is what you still own, realised is what you have already sold.",
     "Coverage": "How much of your ETF value has a known charge. Below 100%, the amounts here are too low.",
     "Resolution": "The size of each step in charts and tables, for example one bar per month.",
     "Benchmark": "A well-known index fund to compare your results with.",
@@ -137,6 +151,33 @@ class Selection:
         )
 
     @property
+    def from_first_purchase(self) -> bool:
+        return self.frame is None or self.start < self.frame.index[0]
+
+    @cached_property
+    def parts(self) -> perf.GainParts | None:
+        if self.frame is None:
+            return None
+        taxes, items = self.report.valuation.taxes, self.report.instruments
+        return perf.gain_parts(
+            self.report.history.data.by_symbol.select(self.symbols), taxes,
+            {x: taxes.dividend_share_kept(items[x].country) for x in self.symbols},
+        )
+
+    @cached_property
+    def gains(self) -> tuple[dict, dict]:
+        """Parts of the gain before and after tax. Without history, since the first purchase."""
+        if self.parts is not None:
+            return self.parts.change(self.start, self.end)
+        t = totals_for(self.report.valuation, self.report.instruments, self.report.history, self.symbols)
+        return (
+            dict(realized=t.realized_gain, unrealized=t.unrealized_gain, dividends=t.estimated_dividends,
+                 stamp_duty=0.0, total=t.total_gain),
+            dict(realized=t.realized_gain_net, unrealized=t.unrealized_gain_net,
+                 dividends=t.estimated_dividends_net, stamp_duty=None, total=t.total_gain_net),
+        )
+
+    @property
     def benchmark_name(self) -> str:
         return BENCHMARK_TICKERS[self.benchmark][0]
 
@@ -167,7 +208,7 @@ def _hint(title: str, key: str = "") -> list:
     ]
 
 
-def _tile(label: str, value: str, note: str = "", hint: str = "") -> html.Div:
+def _tile(label: str, value: str, note: str | list = "", hint: str = "") -> html.Div:
     return html.Div([
         html.Div(_hint(label, hint), className="muted"), html.Div(value, className="value"),
         html.Div(note, className="muted"),
@@ -258,18 +299,17 @@ def _overview(s: Selection) -> list:
         value_label, _money(s.value),
         f"{count} position{'' if count == 1 else 's'}, valued {valued:%Y-%m-%d %H:%M}", "Holdings value",
     )]
-    children = []
+    children = [_gain_split(s)]
     if s.frame is not None:
         result = s.result
-        totals = totals_for(s.report.valuation, s.report.instruments, s.report.history, s.symbols)
         other = result.benchmark_gain_eur(s.benchmark)
         gap = None if other is None or result.gain_eur is None else result.gain_eur - other
         waiting = result.money_in_eur - result.net_purchases_eur
         tiles += [
             _tile("Money put in", _money(result.money_in_eur),
                   f"{_money(waiting)} from sales not reinvested" if waiting >= 0.005 else "New money only"),
-            _tile("Gain", _money(result.gain_eur), f"Including {_money(result.income_eur)} in dividends"),
-            _tile("Gain after tax", _money(totals.total_gain_net), "If you sold everything today"),
+            _tile("Gain", _money(result.gain_eur), "Before tax"),
+            _tile("Gain after tax", _money(s.gains[1]["total"]), _if_sold(s)),
             _tile("Return on your money", _pct(result.money_return_pct),
                   f"{s.start + pd.Timedelta(days=1):%Y-%m-%d} to {result.end_date}"),
             _tile(f"Compared with {s.benchmark_name}", ("+" if gap and gap > 0 else "") + _money(gap),
@@ -284,66 +324,192 @@ def _overview(s: Selection) -> list:
         children.append(_panel(
             "Value and money put in", _graph(fig),
         ))
-        children.append(_tax_breakdown(totals, s.report.valuation.taxes))
     return [html.Div(tiles, className="tiles"), *children]
 
 
-def _tax_breakdown(totals: Totals, taxes: TaxConfig) -> html.Section:
-    def tax(gross: float | None, net: float | None) -> float | None:
-        return None if gross is None or net is None else net - gross
+def _if_sold(s: Selection) -> str:
+    """When the tax on open positions is assumed to be due."""
+    if s.frame is None or s.end == s.frame.index[-1]:
+        return "If you sold today"
+    return f"If you sold on {s.end:%Y-%m-%d}"
 
-    gains = f"{taxes.capital_gains_tax_rate:.0%}"
-    rows = [
-        ("Gain since your first purchase", totals.total_gain),
-        (f"Tax on gains from sales ({gains})", tax(totals.realized_gain, totals.realized_gain_net)),
-        (f"Tax on holdings if sold today ({gains})",
-         tax(totals.unrealized_gain, totals.unrealized_gain_net)),
-        (f"Tax on dividends ({taxes.dividends_tax_rate:.0%}, US ones also {taxes.us_dividend_withholding_rate:.0%})",
-         tax(totals.estimated_dividends, totals.estimated_dividends_net)),
-        (f"Stamp duty ({taxes.stamp_duty_rate * 100:g}% of value a year)",
-         None if totals.stamp_duty is None else -totals.stamp_duty),
-        ("Gain after tax", totals.total_gain_net),
+
+def _before(amount: float | None) -> str:
+    return f"{_money(amount)} before tax"
+
+
+def _gain_tiles(s: Selection) -> list[html.Div]:
+    """Realised and unrealised gain, always worded and ordered the same way."""
+    before, after = s.gains
+    return [
+        _tile("Realised gain", _money(after["realized"]),
+              ["From what you sold", html.Br(), _before(before["realized"])]),
+        _tile("Unrealised gain" if s.from_first_purchase else "Change in unrealised gain",
+              _money(after["unrealized"]),
+              [f"On what you still own. {_if_sold(s)}", html.Br(), _before(before["unrealized"])]),
     ]
-    return _panel("From gain to gain after tax", _table(
-        [_column("Estimate", "item"), _column("Amount €", "amount", "signed")],
-        [{"item": item, "amount": amount} for item, amount in rows],
-        style_data_conditional=[{"if": {"row_index": len(rows) - 1}, "fontWeight": 600}],
-    ))
+
+
+def _gain_split(s: Selection) -> html.Section:
+    taxes = s.report.valuation.taxes
+    before, after = s.gains
+    duty = after["stamp_duty"]
+    realized, unrealized = _gain_tiles(s)
+
+    def sign(text: str) -> html.Div:
+        return html.Div(text, className="sign")
+
+    boxes = [
+        realized, sign("+"), unrealized, sign("+"),
+        _tile("Dividends", _money(after["dividends"]), _before(before["dividends"])),
+        *([] if duty is None else [sign("−"), _tile("Stamp duty", _money(abs(duty)))]),
+        sign("="), _tile("Gain after tax", _money(after["total"]), _before(before["total"])),
+    ]
+    gains = f"{taxes.capital_gains_tax_rate:.0%}"
+    names = {
+        "realized": f"Realised gain ({gains} tax)",
+        "unrealized": f"{'Unrealised gain' if s.from_first_purchase else 'Change in unrealised gain'} ({gains} tax)",
+        "dividends": f"Dividends ({taxes.dividends_tax_rate:.0%} tax, US ones also "
+                     f"{taxes.us_dividend_withholding_rate:.0%})",
+        "stamp_duty": f"Stamp duty ({taxes.stamp_duty_rate * 100:g}% of value a year)",
+        "total": "Total",
+    }
+    rows = [{
+        "item": name, "before": None if key == "stamp_duty" else before[key],
+        "tax": None if before[key] is None or after[key] is None else after[key] - before[key],
+        "after": after[key],
+    } for key, name in names.items() if key != "stamp_duty" or duty is not None]
+    return _panel(
+        "What you keep after tax", html.Div(boxes, className="sum"),
+        _table(
+            [_column("Estimate", "item"), _column("Before tax €", "before", "signed"),
+             _column("Tax €", "tax", "signed"), _column("After tax €", "after", "signed")],
+            rows, style_data_conditional=[{"if": {"row_index": len(rows) - 1}, "fontWeight": 600}],
+        ),
+        note="Since your first purchase, without stamp duty." if s.frame is None else "",
+    )
+
+
+def _colored(key: str, columns: tuple[str, ...]) -> list[dict]:
+    """Green for gains and red for losses, by the sign of one column."""
+    return [
+        {"if": {"filter_query": f"{{{key}}} {sign} 0", "column_id": column}, "color": color}
+        for sign, color in ((">", _GAIN), ("<", _LOSS)) for column in columns
+    ]
+
+
+def _day(trade_date: str) -> str:
+    return f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:]}"
+
+
+def _proceeds(trade: Transaction) -> float | None:
+    if trade.price_eur is None or trade.commission_eur is None:
+        return None
+    return trade.quantity * trade.price_eur - trade.commission_eur
+
+
+def _sales(s: Selection) -> list[dict]:
+    """Sales in the range, newest first. Each one's tax is what it adds to its instrument's tax."""
+    rate = s.report.valuation.taxes.capital_gains_tax_rate
+    rows = []
+    for symbol in s.symbols:
+        total: float | None = 0.0
+        for trade in s.report.transactions[symbol]:
+            if trade.txn_type != "SELL":
+                continue
+            gain, previous = trade.realized_gain_eur, total
+            total = None if gain is None or previous is None else previous + gain
+            if s.frame is not None and not s.start < pd.Timestamp(trade.trade_date) <= s.end:
+                continue
+            rows.append({
+                "date": _day(trade.trade_date), "instrument": _label(s.report, symbol),
+                "quantity": trade.quantity, "proceeds": _proceeds(trade), "cost": trade.cost_eur, "gain": gain,
+                "net": None if total is None else after_tax(total, rate) - after_tax(previous, rate),
+                "pct": gain / trade.cost_eur * 100 if gain is not None and trade.cost_eur else None,
+            })
+    return sorted(rows, key=lambda row: row["date"], reverse=True)
+
+
+def _realized(s: Selection) -> list:
+    sales = _sales(s)
+    won = sum((row["gain"] or 0) > 0 for row in sales)
+    children = [html.Div([
+        *_gain_tiles(s), _tile("Number of sales", str(len(sales)), f"{won} made a profit" if sales else ""),
+    ], className="tiles")]
+    if s.frame is None:
+        children.append(_no_history(s))
+    else:
+        lines = perf.growth(s.parts.after_tax, s.start, s.end)
+        fig = _figure("€")
+        fig.add_trace(_line(lines.index, lines["realized"], "Realised", _PORTFOLIO, "€"))
+        fig.add_trace(_line(lines.index, lines["unrealized"], "Unrealised", _CONTEXT, "€", dash="dash"))
+        children.append(_panel("Realised and unrealised gain over time", _graph(fig), note="After tax."))
+    if not sales:
+        return [*children, _panel("No sales in this selection", html.P(
+            "You have not sold any of the selected instruments in this range, so nothing is realised."))]
+    if s.frame is not None:
+        periods = s.periods()
+        amounts = [
+            s.parts.change(pd.Timestamp(p.start_date), pd.Timestamp(p.end_date))[1]["realized"] for p in periods
+        ]
+        bars = _figure("€", 280)
+        bars.add_trace(go.Bar(
+            x=[p.label + ("" if p.complete else " *") for p in periods], y=amounts, marker_color=_PORTFOLIO,
+            customdata=_hover(amounts, "€"), hovertemplate="%{customdata}<extra></extra>",
+        ))
+        bars.update_xaxes(type="category", nticks=14)
+        children.append(_panel("Realised gain by period", _graph(bars), note="After tax. * Incomplete period."))
+    children.append(_panel("Sales", _table([
+        _column("Date", "date"), _column("Instrument", "instrument"), _column("Quantity", "quantity", "number", 4),
+        _column("Proceeds €", "proceeds", "number"), _column("Cost €", "cost", "number"),
+        _column("Realised before tax €", "gain", "signed"), _column("Realised after tax €", "net", "signed"),
+        _column("Before tax %", "pct", "signed"),
+    ], sales, page=15, style_data_conditional=_colored("gain", ("instrument", "gain", "net", "pct")))))
+    return children
 
 
 def _holdings(s: Selection) -> list:
     total = s.report.valuation.totals.market_value
+    taxes = s.report.valuation.taxes
+    rate = taxes.capital_gains_tax_rate
     rows = [{
         "id": p.symbol + ("†" if p.simulated else ""),
         "symbol": p.symbol + (" †" if p.simulated else ""), "name": p.name, "class": p.asset_class,
         "currency": p.currency, "quantity": p.quantity, "cost": p.position.avg_cost_basis,
         "price": p.current_price, "value": p.market_value, "weight": p.weight_pct(total),
-        "gain": p.gain_loss, "gain_pct": p.gain_loss_pct, "income": p.dividends_received,
+        "gain": p.gain_loss, "gain_pct": p.gain_loss_pct, "gain_net": after_tax(p.gain_loss, rate),
+        "realized_net": None if p.simulated else after_tax(p.realized_capital_gain, rate), "income": p.dividends_received,
         "quoted": "" if p.quote_at is None else f"{p.quote_at.astimezone(REPORT_ZONE):%Y-%m-%d %H:%M}",
     } for p in sorted(s.positions, key=lambda p: -(p.market_value or 0))]
     columns = [
-        _column("Symbol", "symbol"), _column("Name", "name"), _column("Class", "class"),
-        _column("Currency", "currency"), _column("Quantity", "quantity", "number", 4),
-        _column("Avg cost €", "cost", "number"), _column("Price €", "price", "number"),
+        _column("Symbol", "symbol"), _column("Name", "name"),
         _column("Value €", "value", "number"), _column("Weight %", "weight", "number"),
-        _column("Gain €", "gain", "signed"), _column("Gain %", "gain_pct", "signed"),
-        _column("Est. dividends €", "income", "number"), _column("Quote time", "quoted"),
+        _column("Unrealised €", "gain", "signed"), _column("Unrealised %", "gain_pct", "signed"),
+        _column("Unrealised after tax €", "gain_net", "signed"),
+        _column("Realised after tax €", "realized_net", "signed"),
+        _column("Quantity", "quantity", "number", 4), _column("Avg cost €", "cost", "number"),
+        _column("Price €", "price", "number"), _column("Est. dividends €", "income", "number"),
+        _column("Class", "class"), _column("Currency", "currency"), _column("Quote time", "quoted"),
     ]
-    closed = sorted(set(s.symbols) - {p.symbol for p in s.positions})
+    closed = sorted(set(s.symbols) - {p.symbol for p in s.positions if not p.simulated})
+    since = "Gains count from your first purchase, whatever range is selected."
+    offset = (" Losses reduce the tax on other gains, so the total after tax can be higher than the sum of "
+              "these rows." if taxes.offset_losses else "")
     return [
         _panel(
             "Open positions",
             _table(columns, rows, id="holdings", filter_action="native",
                    filter_options={"case": "insensitive"},
                    style_data_conditional=[
-                       {"if": {"filter_query": f"{{gain}} {sign} 0", "column_id": column}, "color": color}
-                       for sign, color in ((">", _GAIN), ("<", _LOSS))
-                       for column in ("symbol", "name", "gain", "gain_pct")
+                       *_colored("gain", ("symbol", "name", "gain", "gain_pct", "gain_net")),
+                       *_colored("realized_net", ("realized_net",)),
                    ]),
             hint="Open holdings",
             note="Type in the row under the headings to search, for example > 1000. "
-                 "Select a row for its transactions. Weights use the whole portfolio.",
+                 "Select a row for its transactions. Weights use the whole portfolio. "
+                 f"{since}{offset}",
         ),
+        *([_sold_positions(s, closed, since)] if closed else []),
         html.Div([
             html.Label("Instrument detail: green is gaining, red is losing, black is no longer held",
                        className="caption muted"),
@@ -355,6 +521,29 @@ def _holdings(s: Selection) -> list:
         ], style={"marginTop": 16}),
         html.Div(id="detail"),
     ]
+
+
+def _sold_positions(s: Selection, symbols: list[str], note: str) -> html.Section:
+    valuation, rows = s.report.valuation, []
+    for symbol in symbols:
+        sales = [t for t in s.report.transactions[symbol] if t.txn_type == "SELL"]
+        costs, proceeds = [t.cost_eur for t in sales], [_proceeds(t) for t in sales]
+        gain, income = valuation.realized_by_symbol[symbol], valuation.dividends_by_year[symbol]
+        item = s.report.instruments[symbol]
+        rows.append({
+            "symbol": symbol, "name": item.name, "class": item.asset_class, "sold": _day(sales[-1].trade_date),
+            "cost": None if None in costs else sum(costs),
+            "proceeds": None if None in proceeds else sum(proceeds), "gain": gain,
+            "net": after_tax(gain, valuation.taxes.capital_gains_tax_rate),
+            "income": None if income is None else sum(income.values()),
+        })
+    rows.sort(key=lambda row: row["sold"], reverse=True)
+    return _panel("Sold positions", _table([
+        _column("Symbol", "symbol"), _column("Name", "name"), _column("Class", "class"),
+        _column("Last sale", "sold"), _column("Cost €", "cost", "number"),
+        _column("Proceeds €", "proceeds", "number"), _column("Realised before tax €", "gain", "signed"),
+        _column("Realised after tax €", "net", "signed"), _column("Est. dividends €", "income", "number"),
+    ], rows, style_data_conditional=_colored("gain", ("symbol", "name", "gain", "net"))), note=note)
 
 
 def _label(report: PortfolioReport, symbol: str) -> str:
@@ -377,16 +566,19 @@ def _detail(report: PortfolioReport, symbol: str) -> html.Section:
     valuation = report.valuation
     position = next((p for p in valuation.positions if p.symbol == symbol and not p.simulated), None)
     income = valuation.dividends_by_year.get(symbol)
+    rate = valuation.taxes.capital_gains_tax_rate
+    realized, unrealized = valuation.realized_by_symbol[symbol], position.gain_loss if position else 0.0
     tiles = [
         _tile("Quantity", f"{position.quantity:,.4f}".rstrip("0").rstrip(".") if position else "0"),
         _tile("Market value", _money(position.market_value if position else 0.0)),
-        _tile("Unrealised gain", _money(position.gain_loss if position else 0.0)),
-        _tile("Realised gain", _money(valuation.realized_by_symbol.get(symbol))),
+        _tile("Realised gain", _money(after_tax(realized, rate)), _before(realized)),
+        _tile("Unrealised gain", _money(after_tax(unrealized, rate)), _before(unrealized)),
         _tile("Estimated dividends", _money(None if income is None else sum(income.values()))),
     ]
     trades = [{
-        "date": f"{t.trade_date[:4]}-{t.trade_date[4:6]}-{t.trade_date[6:]}", "type": t.txn_type,
-        "quantity": t.quantity, "price": t.price_eur, "fees": t.commission_eur, "note": t.fx_issue or "",
+        "date": _day(t.trade_date), "type": t.txn_type,
+        "quantity": t.quantity, "price": t.price_eur, "fees": t.commission_eur,
+        "realized": t.realized_gain_eur, "note": t.fx_issue or "",
     } for t in report.transactions[symbol]]
     parts = [html.Div(tiles, className="tiles")]
     if report.history.data is not None:
@@ -400,8 +592,9 @@ def _detail(report: PortfolioReport, symbol: str) -> html.Section:
         parts += [html.Div("Value while you held it", className="muted", style={"marginTop": 16}), _graph(fig)]
     parts.append(_table([
         _column("Trade date", "date"), _column("Type", "type"), _column("Quantity", "quantity", "number", 4),
-        _column("Price €", "price", "number"), _column("Fees €", "fees", "number"), _column("Note", "note"),
-    ], trades))
+        _column("Price €", "price", "number"), _column("Fees €", "fees", "number"),
+        _column("Realised before tax €", "realized", "signed"), _column("Note", "note"),
+    ], trades, style_data_conditional=_colored("realized", ("realized",))))
     return _panel(_label(report, symbol), *parts)
 
 
@@ -699,7 +892,7 @@ def _etf_charges(s: Selection) -> list:
     ]
 
 
-_VIEWS = dict(zip(_TABS, (_overview, _holdings, _performance, _allocation, _dividends, _etf_charges), strict=True))
+_VIEWS = dict(zip(_TABS, (_overview, _holdings, _performance, _realized, _allocation, _dividends, _etf_charges), strict=True))
 
 
 # Page and callbacks

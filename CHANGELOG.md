@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.0 (2027-01-02)
+
+### Added
+
+- Overview separates realised gain (from what you sold) and unrealised gain (on what you still
+  own), both after tax, and shows how they add up to your gain after tax.
+- A Realised gains view with both gains over time, realised gain by period and every sale.
+- Holdings lists sold positions, and shows realised and unrealised gain after tax.
+- The JSON report includes the cost and realised gain of each sale.
+
+### Changed
+
+- Gain after tax now follows the selected range, like the other figures. It used to count
+  from your first purchase always.
+
 ## 1.4.0 (2027-01-02)
 
 ### Added
