@@ -48,13 +48,13 @@ def main() -> None:
         csv_path = args.file if args.file else find_portfolio_csv()
         if not csv_path.is_file():
             raise FileNotFoundError(f"File not found: {csv_path}")
-    except (FileNotFoundError, ValueError) as exc:
+        positions, transactions_by_symbol, realized_gain_by_symbol = load_positions_and_transactions(
+            csv_path
+        )
+    except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    positions, transactions_by_symbol, realized_gain_by_symbol = load_positions_and_transactions(
-        csv_path
-    )
     if not positions:
         print("No open positions found in the portfolio file.", file=sys.stderr)
         sys.exit(1)

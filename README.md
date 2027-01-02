@@ -23,6 +23,23 @@ A portfolio reporting tool that goes beyond the default Yahoo Finance portfolio 
    uv run investment-tracker
    ```
 
+## Importing transactions
+
+Use a UTF-8 Yahoo CSV with unique headers and the same number of columns on each row.
+The tracker validates the entire export before requesting market data.
+
+- Each trade needs a Symbol, Trade Date (`YYYYMMDD`), Purchase Price, Quantity and
+  Transaction Type (`BUY` or `SELL`). Use positive prices and quantities for both sides.
+- Commission is optional. A blank or missing commission counts as zero. If the
+  purchase price already includes fees, leave Commission blank to avoid counting them twice.
+- Symbols with no transaction details are excluded and counted in a warning.
+- Trades are processed in date order. The tracker stops on an oversell or a mix of
+  buys and sells for the same symbol on the same day. The export's quote time
+  cannot establish trade order. Check the indicated lines against your broker records.
+
+To keep an export outside the checkout, pass its path with
+`uv run investment-tracker --file /path/to/portfolio.csv`.
+
 ## Configuring tax rates
 
 The "net" figures in the report apply a flat tax rate to capital gains and dividends, configured in `config.toml` at the project root:

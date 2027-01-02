@@ -217,8 +217,17 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Investment Tracker: personal portfolio data
-data/*.csv
-portfolio_report.pdf
-/Transaction export.csv
-*.csv
+# Investment Tracker: local inputs, reports, archives and database sidecars
+/data/*
+!/data/.gitkeep
+/reports/
+/snapshots/
+/InvestmentTracker_Plan.md
+*.[cC][sS][vV]
+*.[zZ][iI][pP]
+*.pdf
+/*.json
+*.jsonl
+*.sqlite*
+*.db
+*.db-*
