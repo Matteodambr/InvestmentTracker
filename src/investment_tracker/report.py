@@ -83,7 +83,7 @@ def _fmt_symbol(symbol: str, name: str | None) -> str:
     return f"{symbol} ({name})"
 
 
-def _freshness_line(data: Freshness) -> str:
+def freshness_line(data: Freshness) -> str:
     parts = [
         f"{label} {at.astimezone(REPORT_ZONE):%Y-%m-%d %H:%M}"
         for label, at in (
@@ -99,7 +99,7 @@ def render_report(result: PortfolioReport, pdf_path: Path | None = None) -> None
     console = Console(record=pdf_path is not None, width=200 if pdf_path is not None else None)
     cutoff = report.as_of.astimezone(REPORT_ZONE)
     console.print(f"EUR valuation · {cutoff:%Y-%m-%d %H:%M %Z} · {result.status.upper()}")
-    console.print(_freshness_line(result.freshness), style="dim", markup=False)
+    console.print(freshness_line(result.freshness), style="dim", markup=False)
     if report.unassigned_symbols:
         console.print(f"Excluded {len(report.unassigned_symbols)} symbol row(s) without a transaction.")
     for issue in result.issues:

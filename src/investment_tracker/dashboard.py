@@ -1,0 +1,630 @@
+"""Local interactive view of one calculated report. Filters never request market data."""
+
+import sys
+import threading
+import webbrowser
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import pandas as pd
+import plotly.graph_objects as go
+from dash import Dash, Input, Output, State, ctx, dash_table, dcc, html, no_update
+from dash.dash_table.Format import Format, Group, Scheme, Sign
+from flask import abort, request
+
+from investment_tracker import performance as perf
+from investment_tracker.allocation import build_allocations
+from investment_tracker.charges import FUND_CLASSES, calculate_charges, cost_by_day
+from investment_tracker.engine import REPORT_ZONE, PortfolioReport
+from investment_tracker.history import BENCHMARK_TICKERS
+from investment_tracker.report import freshness_line
+
+_PORTFOLIO, _BENCHMARK, _CONTEXT = "#1764ae", "#c06020", "#62758a"
+_INK, _MUTED, _LINE, _NEUTRAL = "#172b40", "#506277", "#dce4ec", "#eef1f4"
+_TABS = ("Overview", "Holdings", "Performance", "Allocation", "Fund charges")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_GRAPH = {"displaylogo": False, "modeBarButtonsToRemove": ["select2d", "lasso2d"]}
+
+
+@dataclass(frozen=True)
+class Selection:
+    """One set of filters, applied identically by every panel."""
+
+    report: PortfolioReport
+    symbols: list[str]  # traded symbols, including closed positions
+    filtered: bool
+    frame: pd.DataFrame | None
+    start: pd.Timestamp | None
+    end: pd.Timestamp | None
+    resolution: str
+    benchmark: str
+    unit: str
+
+    @property
+    def positions(self) -> list:
+        return [
+            p for p in self.report.valuation.positions
+            if (p.symbol in self.symbols if not p.simulated else not self.filtered)
+        ]
+
+    @property
+    def value(self) -> float | None:
+        amounts = [p.market_value for p in self.positions]
+        return None if None in amounts else sum(amounts)
+
+    @property
+    def result(self) -> perf.PeriodResult | None:
+        if self.frame is None:
+            return None
+        return perf.measure(
+            self.frame, self.report.history.data.benchmark_prices, self.start, self.end, label="Range"
+        )
+
+    @property
+    def benchmark_name(self) -> str:
+        return BENCHMARK_TICKERS[self.benchmark][0]
+
+    def periods(self, resolution: str | None = None) -> list[perf.PeriodResult]:
+        return perf.period_results(
+            self.frame, self.report.history.data.benchmark_prices, resolution or self.resolution,
+            self.start, self.end,
+        )
+
+
+def _money(value: float | None, decimals: int = 2) -> str:
+    return "n/a" if value is None else f"{'-' if value < 0 else ''}€{abs(value):,.{decimals}f}"
+
+
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:+.2f}%"
+
+
+def _tile(label: str, value: str, note: str = "") -> html.Div:
+    return html.Div([
+        html.Div(label, className="muted"), html.Div(value, className="value"),
+        html.Div(note, className="muted"),
+    ], className="tile panel")
+
+
+def _panel(title: str, *children, note: str = "") -> html.Section:
+    return html.Section(
+        [html.H2(title), *children, *([html.Div(note, className="muted")] if note else [])],
+        className="panel",
+    )
+
+
+def _figure(unit: str, height: int = 340) -> go.Figure:
+    fig = go.Figure()
+    fig.update_layout(
+        template="none", height=height, margin=dict(l=70, r=20, t=36, b=40),
+        paper_bgcolor="white", plot_bgcolor="white", font=dict(color=_MUTED, size=13),
+        legend=dict(orientation="h", x=0, y=1.12), hovermode="x unified", bargap=0.35,
+        xaxis=dict(showgrid=False, linecolor=_LINE),
+        yaxis=dict(
+            gridcolor=_LINE, zerolinecolor=_CONTEXT, automargin=True,
+            **(dict(tickprefix="€", tickformat=",.0f") if unit == "€" else dict(ticksuffix="%")),
+        ),
+    )
+    return fig
+
+
+def _line(x, y, name: str, color: str, unit: str, **line) -> go.Scatter:
+    suffix = "€%{y:,.2f}" if unit == "€" else "%{y:+.2f}%"
+    return go.Scatter(
+        x=x, y=y, name=name, mode="lines", line=dict(color=color, width=2, **line),
+        hovertemplate=suffix + f"<extra>{name}</extra>",
+    )
+
+
+def _graph(figure: go.Figure, **kwargs) -> dcc.Graph:
+    return dcc.Graph(figure=figure, config=_GRAPH, **kwargs)
+
+
+def _column(name: str, key: str, kind: str = "text", decimals: int = 2) -> dict:
+    column = {"name": name, "id": key}
+    if kind == "text":
+        return column
+    number = Format(precision=decimals, scheme=Scheme.fixed, group=Group.yes)
+    if kind == "signed":
+        number = number.sign(Sign.positive)
+    return {**column, "type": "numeric", "format": number}
+
+
+def _table(columns: list[dict], rows: list[dict], *, page: int = 0, **kwargs) -> dash_table.DataTable:
+    numeric = [{"if": {"column_id": c["id"]}, "textAlign": "right"} for c in columns if "type" in c]
+    return dash_table.DataTable(
+        columns=columns, data=rows, sort_action="native",
+        **(dict(page_size=page) if page else dict(page_action="none")),
+        style_table={"overflowX": "auto"},
+        style_cell={
+            "fontFamily": "inherit", "fontSize": 13, "textAlign": "left", "padding": "6px 10px",
+            "color": _INK, "border": "none", "borderBottom": f"1px solid {_LINE}",
+            "maxWidth": 280, "overflow": "hidden", "textOverflow": "ellipsis",
+        },
+        style_header={"fontWeight": 600, "backgroundColor": "white", "color": _MUTED},
+        style_cell_conditional=numeric, **kwargs,
+    )
+
+
+def _no_history(s: Selection) -> html.Div:
+    reason = " ".join(s.report.history.issues) or "This report was started with --no-history."
+    return _panel("History unavailable", html.P(reason))
+
+
+# Views
+
+
+def _overview(s: Selection) -> list:
+    value_label = "Filtered subtotal" if s.filtered else "Holdings value"
+    valued = s.report.valuation.as_of.astimezone(REPORT_ZONE)
+    tiles = [_tile(value_label, _money(s.value), f"Valued {valued:%Y-%m-%d %H:%M}")]
+    children = []
+    if s.frame is not None:
+        result = s.result
+        other = result.benchmark_return_pct[s.benchmark]
+        gap = None if other is None or result.return_pct is None else result.return_pct - other
+        tiles += [
+            _tile("Change in value", _money(result.end_value_eur - result.start_value_eur),
+                  f"Net purchases {_money(result.net_purchases_eur)}"),
+            _tile("Investment gain", _money(result.gain_eur), f"Income {_money(result.income_eur)}"),
+            _tile("Return", _pct(result.return_pct), f"{result.start_date} to {result.end_date}"),
+            _tile(s.benchmark_name, _pct(other),
+                  "" if gap is None else f"Portfolio {gap:+.2f} percentage points"),
+        ]
+        shown = s.frame.loc[s.start : s.end]
+        net = (s.frame["purchases"] - s.frame["sales"]).cumsum().loc[s.start : s.end]
+        fig = _figure("€", 380)
+        fig.add_trace(_line(shown.index, shown["values"], "Holdings value", _PORTFOLIO, "€"))
+        fig.add_trace(_line(net.index, net, "Net invested", _CONTEXT, "€", dash="dash"))
+        children.append(_panel(
+            "Value and net invested amount", _graph(fig),
+            note="Net invested is purchases less sale proceeds since the first trade.",
+        ))
+    tiles.append(_tile("Open positions", str(sum(not p.simulated for p in s.positions))))
+    return [html.Div(tiles, className="tiles"), *children]
+
+
+def _holdings(s: Selection) -> list:
+    total = s.report.valuation.totals.market_value
+    rows = [{
+        "id": p.symbol + ("†" if p.simulated else ""),
+        "symbol": p.symbol + (" †" if p.simulated else ""), "name": p.name, "class": p.asset_class,
+        "currency": p.currency, "quantity": p.quantity, "cost": p.position.avg_cost_basis,
+        "price": p.current_price, "value": p.market_value, "weight": p.weight_pct(total),
+        "gain": p.gain_loss, "gain_pct": p.gain_loss_pct, "income": p.dividends_received,
+        "quoted": "" if p.quote_at is None else f"{p.quote_at.astimezone(REPORT_ZONE):%Y-%m-%d %H:%M}",
+    } for p in sorted(s.positions, key=lambda p: -(p.market_value or 0))]
+    columns = [
+        _column("Symbol", "symbol"), _column("Name", "name"), _column("Class", "class"),
+        _column("Currency", "currency"), _column("Quantity", "quantity", "number", 4),
+        _column("Avg cost €", "cost", "number"), _column("Price €", "price", "number"),
+        _column("Value €", "value", "number"), _column("Weight %", "weight", "number"),
+        _column("Gain €", "gain", "signed"), _column("Gain %", "gain_pct", "signed"),
+        _column("Est. dividends €", "income", "number"), _column("Quote time", "quoted"),
+    ]
+    closed = sorted(set(s.symbols) - {p.symbol for p in s.positions})
+    return [
+        _panel(
+            "Open positions",
+            _table(columns, rows, id="holdings", filter_action="native",
+                   filter_options={"case": "insensitive"}),
+            note="Type in the row under the headings to search, for example > 1000. "
+                 "Select a row for its transactions. Weights use the whole portfolio.",
+        ),
+        html.Div([
+            html.Label("Instrument detail, including closed positions", className="caption muted"),
+            dcc.Dropdown(
+                [{"label": _label(s.report, x), "value": x}
+                 for x in [*(r["symbol"] for r in rows if "†" not in r["symbol"]), *closed]],
+                id="detail-symbol", placeholder="Choose an instrument",
+            ),
+        ], style={"marginTop": 16}),
+        html.Div(id="detail"),
+    ]
+
+
+def _label(report: PortfolioReport, symbol: str) -> str:
+    name = report.instruments[symbol].name
+    return f"{symbol} · {name}" if name else symbol
+
+
+def _detail(report: PortfolioReport, symbol: str) -> html.Section:
+    valuation = report.valuation
+    position = next((p for p in valuation.positions if p.symbol == symbol and not p.simulated), None)
+    income = valuation.dividends_by_year.get(symbol)
+    tiles = [
+        _tile("Quantity", f"{position.quantity:,.4f}".rstrip("0").rstrip(".") if position else "0"),
+        _tile("Market value", _money(position.market_value if position else 0.0)),
+        _tile("Unrealised gain", _money(position.gain_loss if position else 0.0)),
+        _tile("Realised gain", _money(valuation.realized_by_symbol.get(symbol))),
+        _tile("Estimated dividends", _money(None if income is None else sum(income.values()))),
+    ]
+    trades = [{
+        "date": f"{t.trade_date[:4]}-{t.trade_date[4:6]}-{t.trade_date[6:]}", "type": t.txn_type,
+        "quantity": t.quantity, "price": t.price_eur, "fees": t.commission_eur, "note": t.fx_issue or "",
+    } for t in report.transactions[symbol]]
+    parts = [html.Div(tiles, className="tiles")]
+    if report.history.data is not None:
+        values = report.history.data.by_symbol.values[symbol]
+        fig = _figure("€", 260)
+        fig.add_trace(_line(values.index, values, "Holding value", _PORTFOLIO, "€"))
+        fig.update_layout(showlegend=False)
+        parts.append(_graph(fig))
+    parts.append(_table([
+        _column("Trade date", "date"), _column("Type", "type"), _column("Quantity", "quantity", "number", 4),
+        _column("Price €", "price", "number"), _column("Fees €", "fees", "number"), _column("Note", "note"),
+    ], trades))
+    return _panel(_label(report, symbol), *parts)
+
+
+def _performance(s: Selection) -> list:
+    if s.frame is None:
+        return [_no_history(s)]
+    periods = s.periods()
+    money = s.unit == "€"
+    dates = [pd.Timestamp(s.start), *(pd.Timestamp(p.end_date) for p in periods)]
+
+    curve = _figure("%")
+    prices = s.report.history.data.benchmark_prices[s.benchmark]
+    growth = (1 + s.frame["return"].loc[s.start + pd.Timedelta(days=1) : s.end]).cumprod()
+    curve.add_trace(_line(
+        dates, [0.0, *((growth.get(d) - 1) * 100 for d in dates[1:])], "Portfolio", _PORTFOLIO, "%"))
+    curve.add_trace(_line(
+        dates, [(prices.get(d, float("nan")) / prices.get(s.start, float("nan")) - 1) * 100 for d in dates],
+        s.benchmark_name, _BENCHMARK, "%"))
+
+    bars = _figure(s.unit)
+    labels = [p.label + ("" if p.complete else " *") for p in periods]
+    series = [("Portfolio", _PORTFOLIO, [p.gain_eur if money else p.return_pct for p in periods])]
+    if not money:
+        series.append((s.benchmark_name, _BENCHMARK, [p.benchmark_return_pct[s.benchmark] for p in periods]))
+    for name, color, amounts in series:
+        bars.add_trace(go.Bar(
+            x=labels, y=amounts, name=name, marker=dict(color=color, line=dict(color="white", width=1)),
+            customdata=[[p.start_date, p.end_date] for p in periods],
+            hovertemplate=("€%{y:,.2f}" if money else "%{y:+.2f}%") + f"<extra>{name}</extra>",
+        ))
+    bars.update_xaxes(type="category", nticks=14)
+    bars.update_layout(showlegend=not money)
+
+    rows = [{
+        "period": p.label + ("" if p.complete else " *"), "start": p.start_value_eur,
+        "end": p.end_value_eur, "net": p.net_purchases_eur, "income": p.income_eur, "gain": p.gain_eur,
+        "return": p.return_pct, "benchmark": p.benchmark_return_pct[s.benchmark],
+        "gap": None if p.return_pct is None or p.benchmark_return_pct[s.benchmark] is None
+        else p.return_pct - p.benchmark_return_pct[s.benchmark],
+    } for p in reversed(periods)]
+    parts = perf.contributions(s.report.history.data.by_symbol.select(s.symbols), s.start, s.end)
+    movers = [{
+        "symbol": c.symbol, "gain": c.gain_eur, "price": c.price_eur, "fx": c.fx_eur, "income": c.income_eur,
+    } for c in parts]
+    return [
+        html.Div([
+            _panel("Cumulative return", _graph(curve),
+                   note="Time-weighted. Benchmark funds use adjusted closes in EUR, including dividends."),
+            _panel("Gain by period" if money else "Return by period", _graph(bars, id="period-bars"),
+                   note="* Incomplete period. Select a bar to zoom into it."),
+        ], className="pair"),
+        _heatmap(s),
+        _panel("Period results", _table([
+            _column("Period", "period"), _column("Opening value €", "start", "number"),
+            _column("Closing value €", "end", "number"), _column("Net purchases €", "net", "signed"),
+            _column("Income €", "income", "number"), _column("Gain €", "gain", "signed"),
+            _column("Return %", "return", "signed"), _column(f"{s.benchmark_name} %", "benchmark", "signed"),
+            _column("Gap (points)", "gap", "signed"),
+        ], rows, page=15)),
+        _panel("Contribution by instrument", _table([
+            _column("Symbol", "symbol"), _column("Gain €", "gain", "signed"),
+            _column("Price and trading €", "price", "signed"), _column("Exchange rates €", "fx", "signed"),
+            _column("Income €", "income", "number"),
+        ], movers), note="Price and trading includes execution prices and recorded fees."),
+    ]
+
+
+def _heatmap(s: Selection) -> html.Section:
+    grid: dict[int, list[float | None]] = {}
+    notes: dict[int, list[str]] = {}
+    for p in s.periods("Monthly"):
+        end = pd.Timestamp(p.end_date)
+        grid.setdefault(end.year, [None] * 12)[end.month - 1] = p.return_pct
+        notes.setdefault(end.year, [""] * 12)[end.month - 1] = (
+            "n/a" if p.return_pct is None else f"{p.return_pct:+.1f}{'' if p.complete else '*'}"
+        )
+    years = sorted(grid, reverse=True)
+    sizes = sorted(abs(v) for row in grid.values() for v in row if v is not None)
+    # One exceptional month should not wash out every other cell.
+    limit = max(sizes[int(len(sizes) * 0.9)] if sizes else 1, 1)
+    fig = _figure("%", 90 + 34 * len(years))
+    fig.add_trace(go.Heatmap(
+        z=[grid[y] for y in years], x=_MONTHS, y=[str(y) for y in years], text=[notes[y] for y in years],
+        texttemplate="%{text}", zmid=0, zmin=-limit, zmax=limit, xgap=2, ygap=2, showscale=False,
+        colorscale=[[0, "#dd9b70"], [0.5, _NEUTRAL], [1, "#7fb0e0"]], textfont=dict(color=_INK),
+        hovertemplate="%{x} %{y}: %{text}%<extra></extra>",
+    ))
+    fig.update_layout(hovermode="closest")
+    fig.update_yaxes(type="category", ticksuffix="", autorange="reversed", showgrid=False)
+    fig.update_xaxes(side="top")
+    return _panel("Monthly returns, %", _graph(fig), note="* Incomplete month or cut by the selected range.")
+
+
+def _allocation(s: Selection) -> list:
+    groups = build_allocations(s.positions, s.value)
+    if groups is None:
+        return [_panel("Allocation unavailable", html.P("Every selected holding needs a price first."))]
+    if not groups:
+        return [_panel("Allocation", html.P("No open positions in this selection."))]
+    money = s.unit == "€"
+    ranked = sorted((p.market_value for p in s.positions), reverse=True)
+    known = {
+        key: 100 - sum(r.weight_pct for r in rows if r.category == "Unknown") for key, rows in groups.items()
+    }
+    panels = []
+    for key, title in (("asset_class", "Asset class"), ("sector", "Sector"),
+                       ("country", "Country"), ("currency", "Listing currency")):
+        rows = list(reversed(groups[key]))
+        amounts = [r.market_value_eur if money else r.weight_pct for r in rows]
+        fig = _figure(s.unit, 90 + 28 * len(rows))
+        fig.add_trace(go.Bar(
+            x=amounts, y=[r.category for r in rows], orientation="h",
+            marker_color=[_CONTEXT if r.category == "Unknown" else _PORTFOLIO for r in rows],
+            text=[_money(a, 0) if money else f"{a:.1f}%" for a in amounts], textposition="outside",
+            textfont=dict(color=_INK), cliponaxis=False,
+            hovertemplate="%{y}: %{text}<extra></extra>",
+        ))
+        fig.update_layout(hovermode="closest", margin=dict(l=20, r=70, t=10, b=30))
+        fig.update_xaxes(visible=False)
+        fig.update_yaxes(tickprefix="", ticksuffix="  ", tickformat="", showgrid=False)
+        panels.append(_panel(title, _graph(fig), note=f"{known[key]:.1f}% of value identified."))
+    return [
+        html.Div([
+            _tile("Top five positions", f"{sum(ranked[:5]) / s.value * 100:.1f}%", "Share of selected value"),
+            _tile("Largest position", f"{ranked[0] / s.value * 100:.1f}%"),
+            _tile("Country identified", f"{known['country']:.1f}%", "From each fund's largest holdings"),
+        ], className="tiles"),
+        html.Div(panels, className="pair"),
+        html.Div("Listing currency is where a security trades, not the currency of its underlying assets.",
+                 className="muted"),
+    ]
+
+
+def _fund_charges(s: Selection) -> list:
+    report = s.report
+    funds = {x for x in s.symbols if report.instruments[x].asset_class in FUND_CLASSES}
+    values = report.history.data.by_symbol.values if report.history.data else None
+    day = report.valuation.as_of.astimezone(REPORT_ZONE).date()
+    real = [p for p in s.positions if not p.simulated]
+    summary = calculate_charges(real, report.rates, day, values, funds)
+    if not summary.funds:
+        return [_panel("Fund charges", html.P("No funds in this selection."))]
+    tiles = [
+        _tile("Estimated per year", _money(summary.annual_estimate_eur), "At today's value and rates"),
+        _tile("Weighted rate", "n/a" if summary.weighted_rate_pct is None else f"{summary.weighted_rate_pct:.2f}%",
+              "Over funds with known rates"),
+        _tile("Coverage", "n/a" if summary.coverage_pct is None else f"{summary.coverage_pct:.1f}%",
+              "Share of fund value with a known rate"),
+    ]
+    in_range: dict[str, float | None] = {}
+    children = []
+    if s.frame is not None:
+        days = slice(s.start + pd.Timedelta(days=1), s.end)
+        daily = pd.DataFrame({x: cost_by_day(values[x], report.rates[x]).loc[days] for x in sorted(funds)})
+        in_range = {x: None if daily[x].isna().all() else float(daily[x].sum()) for x in daily}
+        cost = daily.sum(axis=1).groupby(daily.index.to_period(perf.RESOLUTIONS[s.resolution])).sum()
+        tiles.append(_tile("Selected period", _money(float(daily.sum().sum())),
+                           f"{s.result.start_date} to {s.result.end_date}"))
+        fig = _figure("€", 280)
+        fig.update_yaxes(tickformat=",.2f")
+        fig.add_trace(go.Bar(
+            x=[str(p) for p in cost.index], y=cost, marker_color=_PORTFOLIO,
+            hovertemplate="€%{y:,.2f}<extra></extra>",
+        ))
+        fig.update_xaxes(type="category", nticks=14)
+        children.append(_panel("Estimated charges by period", _graph(fig),
+                               note="Includes only days with a known rate."))
+    rows = [{
+        "fund": _label(report, f.symbol), "rate": f.rate.annual_pct if f.rate else None,
+        "type": f.rate.rate_type if f.rate else "Unknown", "value": f.value_eur,
+        "annual": f.annual_estimate_eur, "range": in_range.get(f.symbol), "since": f.since_purchase_eur,
+        "effective": "" if f.rate is None else str(f.rate.effective_from or "Not stated"),
+        "checked": "" if f.rate is None else str(f.rate.checked or "Not stated"),
+        "source": f.rate.source if f.rate else "",
+        "basis": "Unknown rate" if f.rate is None else "Today's rate for all dates" if f.projected
+        else f"{f.missing_days} days without a rate" if f.missing_days else "Dated rates",
+    } for f in summary.funds]
+    return [
+        html.Div(tiles, className="tiles"), *children,
+        _panel("Funds", _table([
+            _column("Fund", "fund"), _column("Annual rate %", "rate", "number"), _column("Rate type", "type"),
+            _column("Value €", "value", "number"), _column("Per year €", "annual", "number"),
+            _column("Selected period €", "range", "number"), _column("Since purchase €", "since", "number"),
+            _column("Basis", "basis"), _column("Effective from", "effective"),
+            _column("Last checked", "checked"), _column("Source", "source"),
+        ], rows), note="Prices already reflect these charges, so they are never deducted from gains or returns. "
+                       "Directly held shares have no fund charge."),
+    ]
+
+
+_VIEWS = dict(zip(_TABS, (_overview, _holdings, _performance, _allocation, _fund_charges), strict=True))
+
+
+# Page and callbacks
+
+
+def _select(
+    report: PortfolioReport, name: str, custom: tuple[str | None, str | None], resolution: str,
+    benchmark: str, unit: str, classes: list[str], currencies: list[str], instruments: list[str],
+) -> Selection:
+    symbols = [
+        symbol for symbol, item in report.instruments.items()
+        if (not classes or item.asset_class in classes)
+        and (not currencies or item.currency in currencies)
+        and (not instruments or symbol in instruments)
+    ]
+    frame = start = end = None
+    data = report.history.data
+    if data is not None and symbols:
+        frame = perf.daily_frame(data.by_symbol.select(symbols))
+        opening, end = frame.index[0] - pd.Timedelta(days=1), frame.index[-1]
+        if name == "Custom":
+            # The first selected day counts in full, so the range opens at the previous close.
+            start = pd.Timestamp(custom[0]) - pd.Timedelta(days=1) if custom[0] else opening
+            end = min(pd.Timestamp(custom[1]), end) if custom[1] else end
+        else:
+            start = perf.range_start(name, frame, data.sessions)
+        start = min(max(start if start is not None else opening, opening), end - pd.Timedelta(days=1))
+    filtered = bool(classes or currencies or instruments)
+    return Selection(report, symbols, filtered, frame, start, end, resolution, benchmark, unit)
+
+
+def _header(report: PortfolioReport, error: str = "") -> list:
+    issues = report.issues
+    unassigned = len(report.valuation.unassigned_symbols)
+    if unassigned:
+        issues = [*issues, f"Excluded {unassigned} symbol row(s) without a transaction."]
+    children = [html.Div(freshness_line(report.freshness), className="muted")]
+    if report.valuation.simulated:
+        children.append(html.Div("† Simulated purchase. History and returns exclude it.", className="muted"))
+    if error:
+        children.append(html.Div(error, className="error", role="alert"))
+    if issues:
+        children.append(html.Details([
+            html.Summary(f"{len(issues)} data note{'s' if len(issues) > 1 else ''}"),
+            html.Ul([html.Li(issue) for issue in issues]),
+        ], className="warnings panel"))
+    return children
+
+
+def _field(label: str, control, wide: bool = False) -> html.Div:
+    return html.Div([html.Label(label, className="caption"), control], className="wide" if wide else None)
+
+
+def _filters(report: PortfolioReport) -> html.Div:
+    items = report.instruments
+    multi = dict(multi=True, placeholder="All")
+    return html.Div([
+        _field("Range", dcc.Dropdown([*perf.RANGES, "Custom"], "All", id="range", clearable=False)),
+        _field("Custom dates", dcc.DatePickerRange(
+            id="dates", display_format="YYYY-MM-DD", first_day_of_week=1, minimum_nights=0)),
+        _field("Resolution", dcc.Dropdown(list(perf.RESOLUTIONS), "Monthly", id="resolution", clearable=False)),
+        _field("Benchmark", dcc.Dropdown(
+            [{"label": name, "value": key} for key, (name, _) in BENCHMARK_TICKERS.items()],
+            "msci_world", id="benchmark", clearable=False)),
+        _field("Unit", dcc.Dropdown(["€", "%"], "%", id="unit", clearable=False)),
+        _field("Asset class", dcc.Dropdown(sorted({i.asset_class for i in items.values()}), id="classes", **multi)),
+        _field("Listing currency", dcc.Dropdown(sorted({i.currency for i in items.values()}), id="currencies", **multi)),
+        _field("Instrument", dcc.Dropdown(
+            [{"label": _label(report, x), "value": x} for x in sorted(items)], id="instruments", **multi), wide=True),
+    ], className="filters panel")
+
+
+def _status(report: PortfolioReport) -> str:
+    return {"complete": "Complete", "partial": "Partial: see data notes", "failed": "Failed"}[report.status]
+
+
+def create_app(report: PortfolioReport, load: Callable[[str | None], PortfolioReport]) -> Dash:
+    app = Dash(__name__, title="InvestmentTracker", update_title=None, suppress_callback_exceptions=True)
+    current = {"report": report}
+    refreshing = threading.Lock()
+
+    @app.server.before_request
+    def local_only() -> None:
+        # A website that points its own domain at this computer must not read the portfolio.
+        if request.host.rsplit(":", 1)[0] not in {"127.0.0.1", "localhost"}:
+            abort(403)
+
+    def layout() -> html.Main:
+        report = current["report"]
+        return html.Main([
+            html.Header([
+                html.H1("Portfolio" if report.alias == "default" else f"Portfolio · {report.alias}"),
+                html.Span(_status(report), id="status", className="status"),
+                html.Button("Refresh now", id="refresh", className="action push"),
+            ]),
+            html.Div(_header(report), id="notes"),
+            _filters(report),
+            dcc.Tabs(id="tab", value="Overview", children=[dcc.Tab(label=t, value=t) for t in _TABS]),
+            dcc.Loading(html.Div(id="content"), delay_show=400),
+            dcc.Store(id="version"),
+        ])
+
+    app.layout = layout
+
+    @app.callback(
+        Output("version", "data"), Output("notes", "children"), Output("status", "children"),
+        Input("refresh", "n_clicks"), prevent_initial_call=True,
+        running=[(Output("refresh", "disabled"), True, False),
+                 (Output("refresh", "children"), "Refreshing…", "Refresh now")],
+    )
+    def refresh(clicks: int):
+        if not refreshing.acquire(blocking=False):
+            return no_update, no_update, no_update
+        try:
+            fresh = load("refresh")
+            if fresh.status == "failed":
+                raise ValueError("No open holding could be valued.")
+            current["report"] = fresh
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, (ValueError, OSError)) else type(exc).__name__
+            return no_update, _header(
+                current["report"], f"Refresh failed. Showing the previous report. {detail}"
+            ), no_update
+        finally:
+            refreshing.release()
+        return clicks, _header(fresh), _status(fresh)
+
+    @app.callback(
+        Output("content", "children"),
+        Input("tab", "value"), Input("range", "value"), Input("dates", "start_date"),
+        Input("dates", "end_date"), Input("resolution", "value"), Input("benchmark", "value"),
+        Input("unit", "value"), Input("classes", "value"), Input("currencies", "value"),
+        Input("instruments", "value"), Input("version", "data"),
+    )
+    def render(tab, name, first, last, resolution, benchmark, unit, classes, currencies, instruments, _):
+        selection = _select(
+            current["report"], name, (first, last), resolution, benchmark, unit,
+            classes or [], currencies or [], instruments or [],
+        )
+        if not selection.symbols:
+            return _panel("Nothing selected", html.P("No instrument matches every filter."))
+        return _VIEWS[tab](selection)
+
+    @app.callback(
+        Output("range", "value"), Output("dates", "start_date"), Output("dates", "end_date"),
+        Input("dates", "start_date"), Input("dates", "end_date"), Input("period-bars", "clickData"),
+        prevent_initial_call=True,
+    )
+    def choose_dates(first, last, clicked):
+        if ctx.triggered_id == "period-bars":
+            if not clicked:
+                return no_update, no_update, no_update
+            opening, end = clicked["points"][0]["customdata"][:2]
+            return "Custom", (pd.Timestamp(opening) + pd.Timedelta(days=1)).date().isoformat(), end
+        return ("Custom" if first or last else no_update), no_update, no_update
+
+    @app.callback(
+        Output("detail-symbol", "value"), Input("holdings", "active_cell"), prevent_initial_call=True
+    )
+    def pick_row(cell):
+        row = (cell or {}).get("row_id")
+        return row if row in current["report"].instruments else no_update
+
+    @app.callback(Output("detail", "children"), Input("detail-symbol", "value"), State("version", "data"))
+    def show_detail(symbol, _):
+        report = current["report"]
+        return _detail(report, symbol) if symbol in report.instruments else None
+
+    return app
+
+
+def serve(
+    load: Callable[[str | None], PortfolioReport], *, initial_mode: str | None, port: int, open_browser: bool
+) -> None:
+    report = load(initial_mode)
+    if report.status == "failed":
+        raise ValueError("No open holding could be valued, so there is nothing to show.")
+    app = create_app(report, load)
+    address = f"http://127.0.0.1:{port}"
+    print(f"Dashboard at {address}. Press Ctrl+C to stop.", file=sys.stderr)
+    if open_browser:
+        threading.Timer(1, webbrowser.open, [address]).start()
+    app.run(host="127.0.0.1", port=port, debug=False)

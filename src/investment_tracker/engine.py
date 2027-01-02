@@ -34,6 +34,15 @@ REPORT_ZONE = ZoneInfo("Europe/Rome")
 
 
 @dataclass(frozen=True)
+class Instrument:
+    """Metadata for every traded symbol, including closed positions."""
+
+    name: str | None
+    asset_class: str
+    currency: str
+
+
+@dataclass(frozen=True)
 class Period:
     start_date: str
     end_date: str
@@ -97,6 +106,7 @@ class PortfolioReport:
     freshness: Freshness
     charges: ChargeSummary
     rates: dict[str, list[FundRate]]
+    instruments: dict[str, Instrument]
 
     @property
     def status(self) -> str:
@@ -162,11 +172,11 @@ class PortfolioReport:
 
 def _history(
     transactions: dict[str, list[Transaction]], valuation: Valuation,
-    dividends: dict[str, dict[date, float] | None],
+    dividends: dict[str, dict[date, float] | None], instruments: dict[str, Instrument],
 ) -> History:
     issues = []
     holdings = [p for p in valuation.positions if not p.simulated]
-    classes = {symbol: asset_class(current_market().profile(symbol)) for symbol in transactions}
+    classes = {symbol: item.asset_class for symbol, item in instruments.items()}
     quotes = {p.symbol: (p.current_price, p.eur_conversion_rate) for p in holdings}
     day = valuation.as_of.astimezone(REPORT_ZONE).date()
     try:
@@ -187,12 +197,12 @@ def _history(
 
 
 def _charges(
-    market: MarketData, valuation: Valuation, transactions: dict[str, list[Transaction]],
+    market: MarketData, valuation: Valuation, instruments: dict[str, Instrument],
     history: History, own_rates: dict[str, list[FundRate]],
 ) -> tuple[ChargeSummary, dict[str, list[FundRate]]]:
     """A rate recorded by the user takes precedence over the provider's undated figure."""
     day = valuation.as_of.astimezone(REPORT_ZONE).date()
-    funds = {s for s in transactions if asset_class(market.profile(s)) in FUND_CLASSES}
+    funds = {symbol for symbol, item in instruments.items() if item.asset_class in FUND_CLASSES}
     rates = {}
     for symbol in funds:
         provider = provider_rate(symbol, market.profile(symbol), day)
@@ -293,18 +303,25 @@ def _build(
         warnings=tuple(warnings),
     )
     allocations = build_allocations(valuation.positions, valuation.totals.market_value)
+    instruments = {}
+    for symbol in transactions:
+        profile = market.profile(symbol)
+        instruments[symbol] = Instrument(
+            profile.get("longName") or profile.get("shortName"), asset_class(profile),
+            profile.get("currency") or "Unknown",
+        )
     history = History("not_requested")
     if include_history:
         if valuation.status == "failed":
             history = History("unavailable", ("History skipped because valuation failed.",))
         else:
-            history = _history(transactions, valuation, dividends)
+            history = _history(transactions, valuation, dividends, instruments)
 
-    charges, rates = _charges(market, valuation, transactions, history, own_rates)
+    charges, rates = _charges(market, valuation, instruments, history, own_rates)
     return PortfolioReport(
         alias=alias.strip(), checksum=hashlib.sha256(raw).hexdigest(),
         read_at=read_at, generated_at=datetime.now(UTC), splits=splits,
         transactions=transactions, valuation=valuation, allocations=allocations, history=history,
         freshness=_freshness(market, valuation, received_at),
-        charges=charges, rates=rates,
+        charges=charges, rates=rates, instruments=instruments,
     )

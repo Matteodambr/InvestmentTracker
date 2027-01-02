@@ -7,7 +7,7 @@ from pathlib import Path
 from investment_tracker.charges import load_rates
 from investment_tracker.config import load_refresh_config, load_saved_splits, load_tax_config
 from investment_tracker.discovery import find_portfolio_csv
-from investment_tracker.engine import build_report
+from investment_tracker.engine import PortfolioReport, build_report
 from investment_tracker.importer import parse_split_spec
 from investment_tracker.intake import last_valid_export, receive_export
 from investment_tracker.json_report import record_valuation, snapshot, write_snapshot
@@ -74,7 +74,17 @@ def main() -> None:
         "--offline", action="store_const", dest="refresh_mode", const="offline",
         help="Use stored market data only, valued at the time it was collected.",
     )
+    parser.add_argument(
+        "--dashboard", action="store_true",
+        help="Explore the report in a local browser page. Writes no PDF or JSON file.",
+    )
+    parser.add_argument("--port", type=int, default=8050, help="Local dashboard port (default: 8050).")
+    parser.add_argument(
+        "--no-browser", action="store_true", help="Start the dashboard without opening a browser."
+    )
     args = parser.parse_args()
+    if args.dashboard and args.json:
+        parser.error("--json cannot be combined with --dashboard")
     try:
         _run(args)
     except (OSError, ValueError) as exc:
@@ -86,6 +96,9 @@ def main() -> None:
 def _run(args: argparse.Namespace) -> None:
     refresh = load_refresh_config(mode=args.refresh_mode)
     alias = args.portfolio_alias.strip()
+    if args.dashboard:
+        _dashboard(args, alias)
+        return
     with closing(Store(default_home())) as store:
         _report(args, store, MarketData(store, refresh), alias)
 
@@ -100,6 +113,43 @@ def _find_input(args: argparse.Namespace, store: Store, alias: str) -> Path:
     return path
 
 
+def _build(
+    args: argparse.Namespace, store: Store, market: MarketData, alias: str, *, history: bool
+) -> tuple[PortfolioReport, dict]:
+    """Read the configured export, calculate one report and keep its valuation."""
+    splits = tuple(dict.fromkeys(
+        parse_split_spec(spec) for spec in (*load_saved_splits(default_home(), alias), *args.apply_split)
+    ))
+    export = receive_export(_find_input(args, store, alias), store, alias=alias, splits=splits)
+    report = build_report(
+        export.raw,
+        taxes=load_tax_config(),
+        alias=alias,
+        splits=splits,
+        simulations=tuple(parse_simulation_spec(spec) for spec in args.simulate),
+        include_history=history,
+        market=market,
+        received_at=export.first_received_at,
+        fund_rates=load_rates(default_home()),
+    )
+    data = snapshot(report)
+    record_valuation(store, data)
+    return report, data
+
+
+def _dashboard(args: argparse.Namespace, alias: str) -> None:
+    # Dash takes about a second to import, so other commands do not load it.
+    from investment_tracker.dashboard import serve
+
+    def load(mode: str | None) -> PortfolioReport:
+        # Requests arrive on separate threads, and SQLite connections belong to one.
+        with closing(Store(default_home())) as store:
+            market = MarketData(store, load_refresh_config(mode=mode))
+            return _build(args, store, market, alias, history=not args.no_history)[0]
+
+    serve(load, initial_mode=args.refresh_mode, port=args.port, open_browser=not args.no_browser)
+
+
 def _report(args: argparse.Namespace, store: Store, market: MarketData, alias: str) -> None:
     csv_path = _find_input(args, store, alias)
     if args.json and args.json.suffix.lower() != ".json":
@@ -110,22 +160,10 @@ def _report(args: argparse.Namespace, store: Store, market: MarketData, alias: s
     if csv_path.resolve() in outputs or len(outputs) != len(set(outputs)):
         raise ValueError("Choose distinct paths for the CSV, PDF and JSON files.")
 
-    specs = (*load_saved_splits(default_home(), alias), *args.apply_split)
-    splits = tuple(dict.fromkeys(parse_split_spec(spec) for spec in specs))
-    export = receive_export(csv_path, store, alias=alias, splits=splits)
-    report = build_report(
-        export.raw,
-        taxes=load_tax_config(),
-        alias=alias,
-        splits=splits,
-        simulations=tuple(parse_simulation_spec(spec) for spec in args.simulate),
-        include_history=not args.no_history and (bool(args.json) or not args.no_pdf),
-        market=market,
-        received_at=export.first_received_at,
-        fund_rates=load_rates(default_home()),
+    report, data = _build(
+        args, store, market, alias,
+        history=not args.no_history and (bool(args.json) or not args.no_pdf),
     )
-    data = snapshot(report)
-    record_valuation(store, data)
     if args.json:
         destination = write_snapshot(args.json, data)
         print(f"Saved {report.status} JSON report to {destination}", file=sys.stderr)
