@@ -20,7 +20,7 @@ Python CLI that turns a Yahoo Finance portfolio export into a report (terminal a
 
 1. The user exports the CSV from Yahoo Finance by hand. `data/` must hold exactly one CSV; if there are several, ask which to use and pass it with `--file`.
 2. Run the command. It needs internet access for market data, and Chrome or Chromium for the PDF.
-3. Read the output for warnings. A missing quote can count as zero, and a missing exchange rate can fall back to 1:1, so do not present affected totals as reliable.
+3. Read the output for warnings. A missing quote or exchange rate withholds the affected totals (`n/a`), and a failed refresh reuses older stored data. Say which figures are missing or out of date.
 4. Summarize: portfolio value, unrealized gain, total gain before and after tax, best and worst positions, and anything odd, such as CSV rows with no quantity (these are left out of the report).
 
 ## Rules

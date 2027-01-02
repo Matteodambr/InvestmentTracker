@@ -412,7 +412,7 @@ def _fund_charges(s: Selection) -> list:
     if not summary.funds:
         return [_panel("Fund charges", html.P("No funds in this selection."))]
     tiles = [
-        _tile("Estimated per year", _money(summary.annual_estimate_eur), "At today's value and rates"),
+        _tile("Estimated per year", _money(summary.annual_estimate_eur), "Already included in prices"),
         _tile("Weighted rate", "n/a" if summary.weighted_rate_pct is None else f"{summary.weighted_rate_pct:.2f}%",
               "Over funds with known rates"),
         _tile("Coverage", "n/a" if summary.coverage_pct is None else f"{summary.coverage_pct:.1f}%",
@@ -447,6 +447,11 @@ def _fund_charges(s: Selection) -> list:
         else f"{f.missing_days} days without a rate" if f.missing_days else "Dated rates",
     } for f in summary.funds]
     return [
+        _panel("Already included in your fund values", html.P(
+            "Funds take these charges out of their price a little every day. Your holdings value, gains and "
+            "returns are therefore already after charges. The amounts below show what you pay, "
+            "not an extra cost to subtract."
+        )),
         html.Div(tiles, className="tiles"), *children,
         _panel("Funds", _table([
             _column("Fund", "fund"), _column("Annual rate %", "rate", "number"), _column("Rate type", "type"),
@@ -454,8 +459,7 @@ def _fund_charges(s: Selection) -> list:
             _column("Selected period €", "range", "number"), _column("Since purchase €", "since", "number"),
             _column("Basis", "basis"), _column("Effective from", "effective"),
             _column("Last checked", "checked"), _column("Source", "source"),
-        ], rows), note="Prices already reflect these charges, so they are never deducted from gains or returns. "
-                       "Directly held shares have no fund charge."),
+        ], rows), note="Directly held shares have no fund charge."),
     ]
 
 

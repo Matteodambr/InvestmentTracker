@@ -39,7 +39,7 @@ uv run investment-tracker --file "$PORTFOLIO_CSV" --no-pdf --simulate '<TICKER>:
 ```
 
 - The CLI adds new capital to open positions. For changes funded by selling holdings or spending cash already counted in the portfolio, calculate the scenario separately with explicit assumptions. When a simulated purchase shares a ticker with a current position, combine the two rows for exposure math and use the baseline for realized gains, dividends and history. Match the candidate using the ticker and scenario amount if the terminal truncates the simulation marker.
-- Review warnings and check the coverage of the underlying data before using totals or allocations. A missing quote can enter valuation as zero. FX can fall back to 1:1, and fund country data can cover only top holdings. Leave affected figures unverified when necessary. Use issuer holdings for fund overlap and identify the portion covered.
+- Review warnings and check the coverage of the underlying data before using totals or allocations. A missing quote or exchange rate withholds the affected totals, a failed refresh reuses older stored data, and fund country data can cover only top holdings. Leave affected figures unverified when necessary. Use issuer holdings for fund overlap and identify the portion covered.
 - If no CSV is available, use a user-supplied holdings summary or compare candidates on a standalone basis. Keep assumptions explicit. Limit activity to read-only research and hypothetical scenarios.
 
 ## Present the result

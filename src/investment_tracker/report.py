@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -362,7 +363,7 @@ def _performance_table(rows: list[PeriodResult]) -> Table:
 
 
 def _charges_table(charges: ChargeSummary) -> Table:
-    table = Table(title="Recurring fund charges (already reflected in prices)")
+    table = Table(title="Recurring fund charges (already included in the values above)")
     for column in ("Fund", "Annual rate", "Source"):
         table.add_column(column, justify="right" if column == "Annual rate" else "left")
     table.add_column("Estimate per year", justify="right")
@@ -376,7 +377,7 @@ def _charges_table(charges: ChargeSummary) -> Table:
             since += " (part)"
         table.add_row(
             fund.symbol, "Unknown" if rate is None else f"{rate.annual_pct:.2f}%",
-            "" if rate is None else rate.source, _fmt_money(fund.annual_estimate_eur), since,
+            "" if rate is None else urlsplit(rate.source).netloc or rate.source, _fmt_money(fund.annual_estimate_eur), since,
         )
     table.add_section()
     table.add_row(
