@@ -214,8 +214,10 @@ Replace `default` with the name of your portfolio if you gave it one.
 - **Gains** include positions you have sold. Market value covers open ones only.
 - **Dividends** are estimated before tax from the shares you held. They are not confirmed
   payments.
-- **Return on your money** is your gain divided by the most money you had put in at one
-  time during the range, counting the value at its start.
+- **Money put in** is the new money you added. Money from a sale is assumed to pay for your
+  next purchases, so it is not counted twice and the figure never goes below zero.
+- **Return on your money** is your gain divided by the money you put in during the range
+  plus the value of your holdings at its start.
 - **Time-weighted return** ignores how much money you had in at each moment, so it can be
   compared with a fund. It is used in Performance and for every benchmark comparison. A good
   year on a small early investment can make it much higher than the return on your money.

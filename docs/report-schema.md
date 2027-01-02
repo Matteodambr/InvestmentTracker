@@ -76,11 +76,13 @@ cash balances, deposits or withdrawals.
 ## Performance and fund charges
 
 `performance` is null without history. It covers real holdings only. `ranges`, `monthly`
-and `yearly` list results with opening and closing values, net purchases, income, gain,
+and `yearly` list results with opening and closing values, purchases, sales, net purchases
+(negative when more was sold than bought), `money_in_eur`, income, gain,
 `money_return_pct`, `return_pct` and `benchmark_return_pct`. A window opens at the close of `start_date` and
 ends at the close of `end_date`. `complete` is false for a calendar period that is cut
 short. `money_return_pct`, added in tracker 1.2.0, is the gain
-divided by the opening value plus the highest cumulative net purchases in the window.
+divided by the opening value plus `money_in_eur`, the highest cumulative net purchases
+in the window and never negative.
 `return_pct` is time-weighted. Both are null if income is unknown. `contributions`
 splits each instrument's gain into price and trading, exchange rates and income.
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1 (2027-01-02)
+
+### Fixed
+
+- "Net invested" could drop below zero after selling at a profit. It is now "Money put in",
+  which counts only new money and never falls, in the dashboard and the PDF chart. Returns
+  and gains are unchanged.
+- Period results list what you bought and sold in separate columns instead of a net amount
+  that could be negative.
+
 ## 1.2.0 (2027-01-02)
 
 ### Added

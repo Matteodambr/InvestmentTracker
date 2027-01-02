@@ -36,19 +36,20 @@ _FINER = {"Yearly": "Monthly", "Quarterly": "Weekly", "Monthly": "Daily", "Weekl
 # Explanations behind the question marks, by the title they belong to.
 _HINTS = {
     "Holdings value": "What your open positions are worth now, at the latest prices, in euros.",
-    "Net invested": "Your purchases minus the money from your sales in the selected range. This is what you "
-    "put in yourself. Selling one holding to buy another adds only the difference.",
+    "Money put in": "New money you added in the selected range. When you sell, that money is assumed to pay for "
+    "your next purchases, so it is not counted twice and this never goes below zero.",
     "Gain": "How much your investments have earned in the selected range: price changes on what you hold, "
     "profit or loss on what you sold, and dividends before tax.",
-    "Return on your money": "Your gain divided by the most money you had put in at one time during the range, "
-    "counting the value at its start. This is the best answer to \"how much have I made?\"",
+    "Return on your money": "Your gain divided by the money you put in during the range plus what your holdings "
+    "were worth at its start. This is the best answer to \"how much have I made?\"",
     "Compared with": "How much faster your holdings grew than the benchmark fund. This uses the time-weighted "
     "return, which ignores how much money you had in at each moment, so a good year counts the same whether you "
     "had €1,000 or €50,000 invested. It is fair for comparing with a fund, but can be far above or below the "
     "return on your money. Ranges over a year are shown as a yearly average.",
     "Open positions": "How many different instruments you own now. Ones you sold completely are not counted.",
-    "Value and net invested amount": "The gap between the two lines is your gain, apart from dividends. Net "
-    "invested is purchases less sale proceeds since your first trade.",
+    "Value and money put in": "While all your money is invested, the gap between the lines is your gain, apart "
+    "from dividends. After a sale, the value drops until you buy again, because your CSV does not show cash. The "
+    "money you put in stays the same.",
     "Unrealised gain": "Profit or loss on what you still own. It becomes real only when you sell.",
     "Realised gain": "Profit or loss on what you have already sold, before tax.",
     "Growth": "Time-weighted return: growth per euro invested, ignoring how much money you had in at each "
@@ -57,8 +58,8 @@ _HINTS = {
     "Return by period": "Time-weighted return in each period, next to the benchmark fund.",
     "Gain by period": "Euros earned in each period, without the money you added.",
     "Monthly returns, %": "Time-weighted return of each month. Blue is a gain, orange is a loss.",
-    "Period results": "Opening and closing value are what you held at each end. Net purchases is money you added "
-    "(+) or took out (-). Gain is what is left after that, plus dividends. Return is time-weighted. Gap is how "
+    "Period results": "Opening and closing value are what you held at each end. Bought and sold are your trades. "
+    "Gain is the change in value that did not come from trades, plus dividends. Return is time-weighted. Gap is how "
     "many percentage points you were above or below the benchmark.",
     "Contribution by instrument": "Where your gain came from. Price and trading is the change in price, with "
     "recorded fees. Exchange rates is the effect of other currencies moving against the euro.",
@@ -245,8 +246,10 @@ def _overview(s: Selection) -> list:
         if yearly:
             own, other = (perf.yearly_rate(x, s.start, s.end) for x in (own, other))
         gap = None if own is None or other is None else own - other
+        waiting = result.money_in_eur - result.net_purchases_eur
         tiles += [
-            _tile("Net invested", _money(result.net_purchases_eur), "Purchases less sales"),
+            _tile("Money put in", _money(result.money_in_eur),
+                  f"{_money(waiting)} from sales not reinvested" if waiting >= 0.005 else "New money only"),
             _tile("Gain", _money(result.gain_eur), f"Including {_money(result.income_eur)} in dividends"),
             _tile("Return on your money", _pct(result.money_return_pct),
                   f"{s.start + pd.Timedelta(days=1):%Y-%m-%d} to {result.end_date}"),
@@ -255,12 +258,12 @@ def _overview(s: Selection) -> list:
                   "Compared with"),
         ]
         shown = s.frame.loc[s.start : s.end]
-        net = (s.frame["purchases"] - s.frame["sales"]).cumsum().loc[s.start : s.end]
+        money_in = perf.money_put_in(s.frame["purchases"], s.frame["sales"]).loc[s.start : s.end]
         fig = _figure("€", 380)
         fig.add_trace(_line(shown.index, shown["values"], "Holdings value", _PORTFOLIO, "€"))
-        fig.add_trace(_line(net.index, net, "Net invested", _CONTEXT, "€", dash="dash"))
+        fig.add_trace(_line(money_in.index, money_in, "Money put in", _CONTEXT, "€", dash="dash"))
         children.append(_panel(
-            "Value and net invested amount", _graph(fig),
+            "Value and money put in", _graph(fig),
         ))
     tiles.append(_tile("Open positions", str(sum(not p.simulated for p in s.positions))))
     return [html.Div(tiles, className="tiles"), *children]
@@ -374,7 +377,7 @@ def _performance(s: Selection) -> list:
 
     rows = [{
         "period": p.label + ("" if p.complete else " *"), "start": p.start_value_eur,
-        "end": p.end_value_eur, "net": p.net_purchases_eur, "income": p.income_eur, "gain": p.gain_eur,
+        "end": p.end_value_eur, "bought": p.purchases_eur, "sold": p.sales_eur, "income": p.income_eur, "gain": p.gain_eur,
         "return": p.return_pct, "benchmark": p.benchmark_return_pct[s.benchmark],
         "gap": None if p.return_pct is None or p.benchmark_return_pct[s.benchmark] is None
         else p.return_pct - p.benchmark_return_pct[s.benchmark],
@@ -392,7 +395,8 @@ def _performance(s: Selection) -> list:
         _heatmap(s),
         _panel("Period results", _table([
             _column("Period", "period"), _column("Opening value €", "start", "number"),
-            _column("Closing value €", "end", "number"), _column("Net purchases €", "net", "signed"),
+            _column("Closing value €", "end", "number"), _column("Bought €", "bought", "number"),
+            _column("Sold €", "sold", "number"),
             _column("Income €", "income", "number"), _column("Gain €", "gain", "signed"),
             _column("Return %", "return", "signed"), _column(f"{s.benchmark_name} %", "benchmark", "signed"),
             _column("Gap (points)", "gap", "signed"),

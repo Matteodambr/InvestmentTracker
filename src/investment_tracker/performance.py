@@ -45,7 +45,10 @@ class PeriodResult:
     complete: bool
     start_value_eur: float
     end_value_eur: float
+    purchases_eur: float
+    sales_eur: float
     net_purchases_eur: float
+    money_in_eur: float  # new money added, never negative
     income_eur: float | None
     gain_eur: float | None
     money_return_pct: float | None  # gain compared with the most money that was in at once
@@ -79,6 +82,11 @@ def _known(value: float) -> float | None:
     return None if pd.isna(value) else float(value)
 
 
+def money_put_in(purchases: pd.Series, sales: pd.Series) -> pd.Series:
+    """New money added so far. Sale proceeds pay for later purchases first, so it never falls."""
+    return (purchases - sales).cumsum().cummax().clip(lower=0.0)
+
+
 def daily_frame(history: SymbolHistory) -> pd.DataFrame:
     """Aggregate the selected symbols: value, flows, income, gain and daily return."""
     frame = pd.DataFrame({
@@ -106,13 +114,14 @@ def measure(
     days = frame.loc[start + pd.Timedelta(days=1) : end]
     opening = frame["values"].get(start, 0.0)
     gain = _known(days["gain"].sum(skipna=False))
-    # Reinvested sale proceeds are not new money, and a sale does not shrink what was put in.
-    added = (days["purchases"] - days["sales"]).cumsum().max()
-    money_in = opening + max(added, 0.0)
+    added = float(money_put_in(days["purchases"], days["sales"]).iloc[-1])
+    money_in = opening + added
     return PeriodResult(
         label=label,
         start_date=start.date().isoformat(), end_date=end.date().isoformat(), complete=complete,
         start_value_eur=float(opening), end_value_eur=float(days["values"].iloc[-1]),
+        purchases_eur=float(days["purchases"].sum()), sales_eur=float(days["sales"].sum()),
+        money_in_eur=added,
         net_purchases_eur=float(days["purchases"].sum() - days["sales"].sum()),
         income_eur=_known(days["income"].sum(skipna=False)),
         gain_eur=gain,

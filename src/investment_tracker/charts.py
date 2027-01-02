@@ -52,12 +52,12 @@ def build_portfolio_value_chart(history_df: pd.DataFrame) -> go.Figure:
     fig.add_trace(
         go.Scatter(
             x=history_df.index,
-            y=history_df["invested_capital"],
-            name="Net purchases",
+            y=history_df["money_in"],
+            name="Money put in",
             legendrank=20,
             mode="lines",
             line=dict(color=_INVESTED_CAPITAL_COLOR, width=2, dash="dash"),
-            hovertemplate="%{y:,.0f} €<extra>Net purchases</extra>",
+            hovertemplate="%{y:,.0f} €<extra>Money put in</extra>",
         )
     )
     fig.add_trace(

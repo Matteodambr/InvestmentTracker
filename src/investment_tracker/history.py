@@ -8,7 +8,7 @@ import pandas as pd
 from investment_tracker.fx import MAX_LOOKBACK, FxError, daily_eur_rates, get_currency
 from investment_tracker.market import MarketDataError, current_market
 from investment_tracker.models import Transaction
-from investment_tracker.performance import SymbolHistory, income_by_day, lookback
+from investment_tracker.performance import SymbolHistory, income_by_day, lookback, money_put_in
 
 # Benchmark slug -> (display name, EUR/GBP-listed UCITS ETF ticker with deep
 # yfinance history). Using tradeable funds rather than raw index tickers
@@ -116,6 +116,7 @@ def build_portfolio_history(
     daily = pd.DataFrame({
         "portfolio_value": by_symbol.values.sum(axis=1),
         "invested_capital": net.cumsum(),
+        "money_in": money_put_in(purchases.sum(axis=1), sales.sum(axis=1)),
         "net_purchases": net,
     }, index=days)
 
