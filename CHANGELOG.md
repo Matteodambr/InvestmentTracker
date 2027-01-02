@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 (2027-01-02)
+
+### Changed
+
+- Selecting a position shows its chart only for the time you held it. Choosing instruments
+  in the filter also starts every view at their first purchase.
+
 ## 1.3.0 (2027-01-02)
 
 ### Added

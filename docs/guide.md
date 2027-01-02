@@ -11,7 +11,7 @@ need it.
 - Point at a **?** to see what a figure means.
 - The filters at the top apply to every view. Filtered values are labelled as subtotals.
 - In Performance, click a bar to zoom into that period. In Holdings, click a row to see
-  its trades.
+  its trades and its value while you held it.
 - Drag a CSV anywhere on the page to show it. It is checked first, so a damaged file never
   replaces your current report.
 - **Refresh now** gets current prices, and reads a newer CSV if you put one in the `data`

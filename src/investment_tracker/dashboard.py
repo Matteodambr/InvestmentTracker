@@ -355,10 +355,13 @@ def _detail(report: PortfolioReport, symbol: str) -> html.Section:
     parts = [html.Div(tiles, className="tiles")]
     if report.history.data is not None:
         values = report.history.data.by_symbol.values[symbol]
+        # Only the days it was held. A break between two holding periods stays blank.
+        held = values.where(values > 0)
+        held = held.loc[held.first_valid_index() : held.last_valid_index()]
         fig = _figure("€", 260)
-        fig.add_trace(_line(values.index, values, "Holding value", _PORTFOLIO, "€"))
+        fig.add_trace(_line(held.index, held, "Holding value", _PORTFOLIO, "€"))
         fig.update_layout(showlegend=False)
-        parts.append(_graph(fig))
+        parts += [html.Div("Value while you held it", className="muted", style={"marginTop": 16}), _graph(fig)]
     parts.append(_table([
         _column("Trade date", "date"), _column("Type", "type"), _column("Quantity", "quantity", "number", 4),
         _column("Price €", "price", "number"), _column("Fees €", "fees", "number"), _column("Note", "note"),
@@ -680,6 +683,8 @@ def _select(
     data = report.history.data
     if data is not None and symbols:
         frame = perf.daily_frame(data.by_symbol.select(symbols))
+        # A filtered selection starts with its own first purchase, not the portfolio's.
+        frame = frame.loc[frame["purchases"].gt(0).idxmax() :]
         opening, end = frame.index[0] - pd.Timedelta(days=1), frame.index[-1]
         if name == "Custom":
             # The first selected day counts in full, so the range opens at the previous close.
