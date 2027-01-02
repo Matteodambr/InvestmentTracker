@@ -5,6 +5,7 @@ import threading
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib.metadata import version
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -18,11 +19,14 @@ from investment_tracker.charges import FUND_CLASSES, calculate_charges, cost_by_
 from investment_tracker.engine import REPORT_ZONE, PortfolioReport
 from investment_tracker.history import BENCHMARK_TICKERS
 from investment_tracker.report import freshness_line
+from investment_tracker.updates import release_url
 
 _PORTFOLIO, _BENCHMARK, _CONTEXT = "#1764ae", "#c06020", "#62758a"
 _INK, _MUTED, _LINE, _NEUTRAL = "#172b40", "#506277", "#dce4ec", "#eef1f4"
 _TABS = ("Overview", "Holdings", "Performance", "Allocation", "Fund charges")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+# Zooming into one period also shows it in smaller steps.
+_FINER = {"Yearly": "Monthly", "Quarterly": "Weekly", "Monthly": "Daily", "Weekly": "Daily", "Daily": "Daily"}
 _GRAPH = {"displaylogo": False, "modeBarButtonsToRemove": ["select2d", "lasso2d"]}
 
 
@@ -99,20 +103,28 @@ def _figure(unit: str, height: int = 340) -> go.Figure:
         template="none", height=height, margin=dict(l=70, r=20, t=36, b=40),
         paper_bgcolor="white", plot_bgcolor="white", font=dict(color=_MUTED, size=13),
         legend=dict(orientation="h", x=0, y=1.12), hovermode="x unified", bargap=0.35,
-        xaxis=dict(showgrid=False, linecolor=_LINE),
+        xaxis=dict(showgrid=False, linecolor=_LINE, automargin=True),
         yaxis=dict(
             gridcolor=_LINE, zerolinecolor=_CONTEXT, automargin=True,
-            **(dict(tickprefix="€", tickformat=",.0f") if unit == "€" else dict(ticksuffix="%")),
+            **(dict(tickprefix="€", tickformat=",.0f") if unit == "€"
+               else dict(ticksuffix="%")),
         ),
     )
     return fig
 
 
+def _hover(values, unit: str) -> list[str]:
+    """Tooltip text formatted here, because plotly.js 3.7 ignores formats in unified hover."""
+    return [
+        "n/a" if value is None or pd.isna(value) else _money(value) if unit == "€" else _pct(value)
+        for value in values
+    ]
+
+
 def _line(x, y, name: str, color: str, unit: str, **line) -> go.Scatter:
-    suffix = "€%{y:,.2f}" if unit == "€" else "%{y:+.2f}%"
     return go.Scatter(
         x=x, y=y, name=name, mode="lines", line=dict(color=color, width=2, **line),
-        hovertemplate=suffix + f"<extra>{name}</extra>",
+        customdata=_hover(y, unit), hovertemplate=f"%{{customdata}}<extra>{name}</extra>",
     )
 
 
@@ -137,7 +149,7 @@ def _table(columns: list[dict], rows: list[dict], *, page: int = 0, **kwargs) ->
         **(dict(page_size=page) if page else dict(page_action="none")),
         style_table={"overflowX": "auto"},
         style_cell={
-            "fontFamily": "inherit", "fontSize": 13, "textAlign": "left", "padding": "6px 10px",
+            "fontFamily": "Helvetica, Arial, sans-serif", "fontSize": 13, "textAlign": "left", "padding": "6px 10px",
             "color": _INK, "border": "none", "borderBottom": f"1px solid {_LINE}",
             "maxWidth": 280, "overflow": "hidden", "textOverflow": "ellipsis",
         },
@@ -281,8 +293,11 @@ def _performance(s: Selection) -> list:
     for name, color, amounts in series:
         bars.add_trace(go.Bar(
             x=labels, y=amounts, name=name, marker=dict(color=color, line=dict(color="white", width=1)),
-            customdata=[[p.start_date, p.end_date] for p in periods],
-            hovertemplate=("€%{y:,.2f}" if money else "%{y:+.2f}%") + f"<extra>{name}</extra>",
+            customdata=[
+                [p.start_date, p.end_date, text]
+                for p, text in zip(periods, _hover(amounts, s.unit), strict=True)
+            ],
+            hovertemplate=f"%{{customdata[2]}}<extra>{name}</extra>",
         ))
     bars.update_xaxes(type="category", nticks=14)
     bars.update_layout(showlegend=not money)
@@ -408,7 +423,7 @@ def _fund_charges(s: Selection) -> list:
     if s.frame is not None:
         days = slice(s.start + pd.Timedelta(days=1), s.end)
         daily = pd.DataFrame({x: cost_by_day(values[x], report.rates[x]).loc[days] for x in sorted(funds)})
-        in_range = {x: None if daily[x].isna().all() else float(daily[x].sum()) for x in daily}
+        in_range = {x: float(daily[x].sum()) if report.rates[x] else None for x in daily}
         cost = daily.sum(axis=1).groupby(daily.index.to_period(perf.RESOLUTIONS[s.resolution])).sum()
         tiles.append(_tile("Selected period", _money(float(daily.sum().sum())),
                            f"{s.result.start_date} to {s.result.end_date}"))
@@ -416,7 +431,7 @@ def _fund_charges(s: Selection) -> list:
         fig.update_yaxes(tickformat=",.2f")
         fig.add_trace(go.Bar(
             x=[str(p) for p in cost.index], y=cost, marker_color=_PORTFOLIO,
-            hovertemplate="€%{y:,.2f}<extra></extra>",
+            customdata=_hover(cost, "€"), hovertemplate="%{customdata}<extra></extra>",
         ))
         fig.update_xaxes(type="category", nticks=14)
         children.append(_panel("Estimated charges by period", _graph(fig),
@@ -521,7 +536,9 @@ def _status(report: PortfolioReport) -> str:
     return {"complete": "Complete", "partial": "Partial: see data notes", "failed": "Failed"}[report.status]
 
 
-def create_app(report: PortfolioReport, load: Callable[[str | None], PortfolioReport]) -> Dash:
+def create_app(
+    report: PortfolioReport, load: Callable[[str | None], PortfolioReport], update: str | None = None
+) -> Dash:
     app = Dash(__name__, title="InvestmentTracker", update_title=None, suppress_callback_exceptions=True)
     current = {"report": report}
     refreshing = threading.Lock()
@@ -541,8 +558,12 @@ def create_app(report: PortfolioReport, load: Callable[[str | None], PortfolioRe
                 html.Button("Refresh now", id="refresh", className="action push"),
             ]),
             html.Div(_header(report), id="notes"),
+            *([html.Div([
+                f"Version {update.removeprefix('v')} is available. You have {version('investment-tracker')}. ",
+                html.A("Read the release notes", href=release_url(update), target="_blank", rel="noreferrer"),
+            ], className="muted")] if update else []),
             _filters(report),
-            dcc.Tabs(id="tab", value="Overview", children=[dcc.Tab(label=t, value=t) for t in _TABS]),
+            dcc.Tabs(id="tab", value="Overview", colors={"primary": _PORTFOLIO, "border": _LINE, "background": "#f5f7fa"}, children=[dcc.Tab(label=t, value=t) for t in _TABS]),
             dcc.Loading(html.Div(id="content"), delay_show=400),
             dcc.Store(id="version"),
         ])
@@ -590,16 +611,18 @@ def create_app(report: PortfolioReport, load: Callable[[str | None], PortfolioRe
 
     @app.callback(
         Output("range", "value"), Output("dates", "start_date"), Output("dates", "end_date"),
+        Output("resolution", "value"),
         Input("dates", "start_date"), Input("dates", "end_date"), Input("period-bars", "clickData"),
-        prevent_initial_call=True,
+        State("resolution", "value"), prevent_initial_call=True,
     )
-    def choose_dates(first, last, clicked):
+    def choose_dates(first, last, clicked, resolution):
         if ctx.triggered_id == "period-bars":
             if not clicked:
-                return no_update, no_update, no_update
+                return no_update, no_update, no_update, no_update
             opening, end = clicked["points"][0]["customdata"][:2]
-            return "Custom", (pd.Timestamp(opening) + pd.Timedelta(days=1)).date().isoformat(), end
-        return ("Custom" if first or last else no_update), no_update, no_update
+            first = (pd.Timestamp(opening) + pd.Timedelta(days=1)).date().isoformat()
+            return "Custom", first, end, _FINER[resolution]
+        return ("Custom" if first or last else no_update), no_update, no_update, no_update
 
     @app.callback(
         Output("detail-symbol", "value"), Input("holdings", "active_cell"), prevent_initial_call=True
@@ -617,12 +640,13 @@ def create_app(report: PortfolioReport, load: Callable[[str | None], PortfolioRe
 
 
 def serve(
-    load: Callable[[str | None], PortfolioReport], *, initial_mode: str | None, port: int, open_browser: bool
+    load: Callable[[str | None], PortfolioReport], *, initial_mode: str | None, port: int, open_browser: bool,
+    update: str | None = None,
 ) -> None:
     report = load(initial_mode)
     if report.status == "failed":
         raise ValueError("No open holding could be valued, so there is nothing to show.")
-    app = create_app(report, load)
+    app = create_app(report, load, update)
     address = f"http://127.0.0.1:{port}"
     print(f"Dashboard at {address}. Press Ctrl+C to stop.", file=sys.stderr)
     if open_browser:

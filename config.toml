@@ -19,6 +19,12 @@ dividends_tax_rate = 0.26
 #   elsewhere in the portfolio. Same example -> taxed on €1,000, not €600.
 offset_losses = true
 
+# UPDATE NOTICE
+# ============================================================================
+# When the dashboard opens, ask GitHub at most once a day for the latest release.
+# Nothing is installed, and no portfolio data is sent.
+check_for_updates = true
+
 # MARKET DATA REFRESH
 # ============================================================================
 # mode: "auto" requests data older than the limits below, "manual" requests only

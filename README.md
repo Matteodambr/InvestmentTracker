@@ -23,6 +23,12 @@ A portfolio reporting tool that goes beyond the default Yahoo Finance portfolio 
    uv run investment-tracker
    ```
 
+To explore the same figures interactively, run
+
+```sh
+uv run investment-tracker --dashboard
+```
+
 ## Importing transactions
 
 Use a UTF-8 Yahoo CSV with unique headers and the same number of columns on each row.
@@ -127,7 +133,8 @@ Use a different path for another alias. Invalid CSVs stop before report generati
 
 The tracker keeps market data, validated exports and one valuation per day in
 `~/.local/share/investment-tracker/` (or under `$XDG_DATA_HOME`), readable only by your
-user. Nothing in it is uploaded. To start again, move the directory away.
+user. Nothing in it is uploaded. To start again, move `tracker.sqlite3` and `exports/`
+out of that directory.
 
 ```sh
 uv run investment-tracker --no-pdf             # refresh whatever is out of date
@@ -149,6 +156,52 @@ shows the oldest data of each kind. New prices do not show whether your trades c
 - **Invalid, incomplete or missing export.** The run stops and shows where the last
   valid export is kept. Pass that path with `--file` to use it.
 - **Saved valuations.** Only complete, non-simulated valuations are kept.
+
+## Local dashboard
+
+`--dashboard` opens a page at `http://127.0.0.1:8050`, reachable only from your computer.
+Use `--port` to choose another port and `--no-browser` to open it yourself. It writes no
+PDF. Stop it with Ctrl+C.
+
+- **Overview, Holdings, Performance, Allocation and Fund charges** follow the same range,
+  resolution, benchmark and instrument filters. Filtered values are labelled as subtotals.
+- Select a bar under Performance to zoom into that period, or a holding for its trades.
+- **Refresh now** reads the export again and requests current prices. If it fails, the
+  previous report stays on screen with the reason.
+
+## Performance
+
+Returns are time-weighted and cover holdings only. Each day, purchases count from the
+start and sale proceeds and estimated dividends at the end, so adding money does not
+count as a gain. Recorded trade fees reduce the result. Longer periods compound daily
+returns, and changing the resolution does not change the return of the selected range.
+
+Benchmark returns use the funds' adjusted closes in EUR, which include dividends. They
+are separate from the matched investment chart in the PDF, which invests your net
+purchases in each fund. Your export has no cash balances, deposits or withdrawals, so a
+money-weighted return for the whole account is not available.
+
+## Recurring fund charges
+
+The report estimates what each fund's ongoing charge costs per year and since purchase.
+Prices already include these charges, so they are never deducted from gains or returns.
+Trading, custody and tax costs are not included.
+
+Yahoo's current expense ratio is used when it has one. It has no start date, so past
+costs are marked as projections. For dated rates from the issuer's factsheet or KID,
+create `~/.local/share/investment-tracker/fund_rates.toml`. Your rates take precedence.
+Add a new entry when a rate changes and keep the old one.
+
+```toml
+[[rate]]
+symbol = "ACME.DE"
+isin = "IE0000000000"          # optional
+annual_pct = 0.20              # 0.20 means 0.20% a year
+rate_type = "TER"              # optional
+effective_from = 2024-01-01
+source = "https://example.com/acme-factsheet.pdf"
+checked = 2026-12-01           # optional
+```
 
 ## Configuring tax rates
 

@@ -5,7 +5,9 @@ from contextlib import closing
 from pathlib import Path
 
 from investment_tracker.charges import load_rates
-from investment_tracker.config import load_refresh_config, load_saved_splits, load_tax_config
+from investment_tracker.config import (
+    load_refresh_config, load_saved_splits, load_tax_config, load_update_check,
+)
 from investment_tracker.discovery import find_portfolio_csv
 from investment_tracker.engine import PortfolioReport, build_report
 from investment_tracker.importer import parse_split_spec
@@ -140,6 +142,7 @@ def _build(
 def _dashboard(args: argparse.Namespace, alias: str) -> None:
     # Dash takes about a second to import, so other commands do not load it.
     from investment_tracker.dashboard import serve
+    from investment_tracker.updates import available_update
 
     def load(mode: str | None) -> PortfolioReport:
         # Requests arrive on separate threads, and SQLite connections belong to one.
@@ -147,7 +150,11 @@ def _dashboard(args: argparse.Namespace, alias: str) -> None:
             market = MarketData(store, load_refresh_config(mode=mode))
             return _build(args, store, market, alias, history=not args.no_history)[0]
 
-    serve(load, initial_mode=args.refresh_mode, port=args.port, open_browser=not args.no_browser)
+    update = None
+    if load_update_check() and load_refresh_config(mode=args.refresh_mode).mode != "offline":
+        with closing(Store(default_home())) as store:
+            update = available_update(store)
+    serve(load, update=update, initial_mode=args.refresh_mode, port=args.port, open_browser=not args.no_browser)
 
 
 def _report(args: argparse.Namespace, store: Store, market: MarketData, alias: str) -> None:

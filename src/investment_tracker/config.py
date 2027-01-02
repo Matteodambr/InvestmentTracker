@@ -74,6 +74,10 @@ def load_saved_splits(home: Path, alias: str) -> tuple[str, ...]:
     return tuple(specs)
 
 
+def load_update_check(config_path: Path = _CONFIG_PATH) -> bool:
+    return _read_config(config_path).get("check_for_updates", True) is True
+
+
 def load_refresh_config(config_path: Path = _CONFIG_PATH, *, mode: str | None = None) -> RefreshConfig:
     """Read the [refresh] table. A mode chosen for this run takes precedence."""
     data = _read_config(config_path).get("refresh", {})

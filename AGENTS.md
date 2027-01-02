@@ -7,6 +7,7 @@ Python CLI that turns a Yahoo Finance portfolio export into a report (terminal a
 | Request | Do this |
 |---|---|
 | "update", "refresh", "run the report" | `uv run investment-tracker` with the CSV in `data/`; this rewrites `portfolio_report.pdf` |
+| "open the dashboard" | `uv run investment-tracker --dashboard` (runs until stopped) |
 | "refresh now", "latest prices" | Add `--refresh`. Without it, quotes up to 15 minutes old are reused |
 | No internet, or reproduce the last figures | Add `--offline` |
 | "what if I buy X?" | `uv run investment-tracker --no-pdf --simulate TICKER:AMOUNT_EUR` (repeat the flag for several purchases) |

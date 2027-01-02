@@ -30,6 +30,12 @@ _PDF_STYLES = """
 * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 body { margin: 0; }
 pre { margin: 0; font-size: 11px; line-height: 1.3; break-inside: avoid; }
+.summary-tables {
+    display: flex;
+    gap: 24px;
+    margin-top: 12px;
+    break-inside: avoid;
+}
 .allocation-tables {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -110,14 +116,22 @@ def render_report(result: PortfolioReport, pdf_path: Path | None = None) -> None
     if report.simulated:
         console.print("[yellow]† Simulated purchase. The original transaction history is unchanged.[/yellow]")
 
-    if result.performance is not None:
-        console.print()
-        console.print(_performance_table(result.performance.ranges))
-    if result.charges.funds:
-        console.print()
-        console.print(_charges_table(result.charges))
 
     html = console.export_html(inline_styles=True) if pdf_path is not None else None
+
+    def print_table(table: Table) -> str:
+        """Show a table and return its fragment for the PDF layout."""
+        console.print()
+        console.print(table)
+        if html is None:
+            return ""
+        return console.export_html(inline_styles=True, code_format=_PDF_TABLE_FRAGMENT)
+
+    summaries = []
+    if result.performance is not None:
+        summaries.append(print_table(_performance_table(result.performance.ranges)))
+    if result.charges.funds:
+        summaries.append(print_table(_charges_table(result.charges)))
     allocation_html = []
     for key, title in (
         ("sector", "Sector Allocation"), ("asset_class", "Asset Class Allocation"),
@@ -125,23 +139,17 @@ def render_report(result: PortfolioReport, pdf_path: Path | None = None) -> None
     ):
         if not result.allocations:
             break
-        table = _build_allocation_table(result.allocations[key], title)
-        console.print()
-        console.print(table)
-        if html is not None:
-            allocation_html.append(
-                console.export_html(inline_styles=True, code_format=_PDF_TABLE_FRAGMENT)
-            )
+        allocation_html.append(print_table(_build_allocation_table(result.allocations[key], title)))
 
     if pdf_path is not None and html is not None:
         chart_income = None
         if report.totals.estimated_dividends is not None:
             chart_income = {k: v for k, v in report.dividends_by_year.items() if v}
         figures = _build_figures(result.history.daily, result.history.asset_weights, chart_income)
-        sections = ""
+        sections = f'<section class="summary-tables">{"".join(summaries)}</section>'
         if allocation_html:
             sector, asset_class, geographic, currency = allocation_html
-            sections = (
+            sections += (
                 '<section class="allocation-tables">'
                 f'{sector}{geographic}'
                 f'<div class="allocation-column">{asset_class}{currency}</div>'

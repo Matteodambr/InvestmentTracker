@@ -68,8 +68,24 @@ are hypothetical values in EUR, not percentage returns.
 `period` covers the entire available history, starting immediately before the
 first purchase. Gain equals ending holdings value minus net purchases plus
 estimated income. The period is null without history. Percentage returns
-remain null until their methods and data requirements are supported.
-`fund_charges.status` is currently `not_calculated`.
+are described below. `money_weighted_return_pct` stays null because the export has no
+cash balances, deposits or withdrawals.
+
+## Performance and fund charges
+
+`performance` is null without history. It covers real holdings only. `ranges`, `monthly`
+and `yearly` list results with opening and closing values, net purchases, income, gain,
+`return_pct` and `benchmark_return_pct`. A window opens at the close of `start_date` and
+ends at the close of `end_date`. `complete` is false for a calendar period that is cut
+short. `return_pct` is time-weighted and null if income is unknown. `contributions`
+splits each instrument's gain into price and trading, exchange rates and income.
+
+`fund_charges.status` is `complete`, `partial`, `unavailable` or `not_applicable`. Each
+fund has its rate, source and dates, or a null rate if unknown. `projected` means past
+days use a rate without a known start date. `missing_days` counts days held before the
+first known rate. Totals cover funds with known rates only, so read them with
+`coverage_pct`. `portfolio_rate_pct` is null unless every fund has a rate. These amounts
+are already reflected in prices.
 
 ## Quality and compatibility
 
