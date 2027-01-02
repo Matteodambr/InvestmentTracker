@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from math import fsum
 
 from investment_tracker.config import TaxConfig
@@ -72,13 +72,22 @@ def _after_tax(gain: float | None, rate: float) -> float | None:
     return gain - max(0, gain) * rate
 
 
+def by_year(income: dict[date, float] | None) -> dict[int, float] | None:
+    if income is None:
+        return None
+    totals: dict[int, float] = {}
+    for day, amount in income.items():
+        totals[day.year] = totals.get(day.year, 0.0) + amount
+    return totals
+
+
 def calculate_valuation(
     *,
     as_of: datetime,
     positions: list[EnrichedPosition],
     transactions: dict[str, list[Transaction]],
     realized: dict[str, float | None],
-    dividends: dict[str, dict[int, float] | None],
+    dividends: dict[str, dict[date, float] | None],
     taxes: TaxConfig,
     unassigned_symbols: tuple[str, ...] = (),
     warnings: tuple[str, ...] = (),
@@ -89,9 +98,9 @@ def calculate_valuation(
         for trade in trades:
             if trade.fx_issue:
                 issues.append(f"{symbol} {trade.trade_date}: {trade.fx_issue}")
-        by_year = dividends[symbol]
-        income[symbol] = fsum(by_year.values()) if by_year is not None else None
-        if by_year is None:
+        events = dividends[symbol]
+        income[symbol] = fsum(events.values()) if events is not None else None
+        if events is None:
             issues.append(f"{symbol}: estimated dividends unavailable.")
 
     for p in positions:
@@ -133,5 +142,5 @@ def calculate_valuation(
         liquidation_value_net=liquidation,
     )
     return Valuation(
-        as_of, positions, realized, dividends, taxes, totals, issues, unassigned_symbols
+        as_of, positions, realized, {symbol: by_year(d) for symbol, d in dividends.items()}, taxes, totals, issues, unassigned_symbols
     )

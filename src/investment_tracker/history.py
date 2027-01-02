@@ -1,4 +1,4 @@
-import sys
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from math import isclose, isfinite
@@ -8,6 +8,7 @@ import pandas as pd
 from investment_tracker.fx import MAX_LOOKBACK, FxError, daily_eur_rates, get_currency
 from investment_tracker.market import MarketDataError, current_market
 from investment_tracker.models import Transaction
+from investment_tracker.performance import SymbolHistory, income_by_day, lookback
 
 # Benchmark slug -> (display name, EUR/GBP-listed UCITS ETF ticker with deep
 # yfinance history). Using tradeable funds rather than raw index tickers
@@ -28,95 +29,107 @@ class _BenchmarkUnavailable(HistoryUnavailable):
     """A matched investment cannot be represented without inventing a value."""
 
 
+@dataclass(frozen=True)
+class HistoryData:
+    """daily holds portfolio totals and matched benchmark values by calendar day.
+
+    benchmark_prices holds adjusted EUR closes carried over market closures, starting
+    the day before the first trade. sessions lists days with a close for a held symbol.
+    """
+
+    daily: pd.DataFrame
+    asset_values: pd.DataFrame
+    by_symbol: SymbolHistory
+    benchmark_prices: pd.DataFrame
+    sessions: pd.DatetimeIndex
+
+
 def build_portfolio_history(
     transactions_by_symbol: dict[str, list[Transaction]],
     asset_class_by_symbol: dict[str, str],
     *,
-    as_of: date | None = None,
-    issues: list[str] | None = None,
-    current_prices: dict[str, float | None] | None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Reconstruct daily portfolio value, invested capital, benchmark growth,
-    and asset-class allocation since the first transaction.
+    as_of: date,
+    issues: list[str],
+    current_quotes: dict[str, tuple[float | None, float | None]],
+    income_by_symbol: dict[str, dict[date, float] | None],
+) -> HistoryData:
+    """Reconstruct daily values since the first transaction.
 
-    Returns (history_df, asset_class_history_df), both date-indexed daily
-    DataFrames. history_df columns: portfolio_value, invested_capital,
-    benchmark_<slug> for each entry in BENCHMARK_TICKERS. asset_class_history_df
-    has one column per asset class (EUR market value on that date).
-
-    An explicit as_of bounds both trades and market data, inclusively.
-    If current_prices is supplied, use the same frozen prices as the holdings
-    table for the final day. A benchmark failure leaves its series unavailable and adds a message
-    to issues when supplied. Unusable portfolio history raises instead.
+    as_of bounds both trades and market data, inclusively. current_quotes gives the
+    frozen EUR price and EUR rate per holding, so the final day matches the holdings
+    table. A benchmark failure leaves its series unavailable and adds a message to
+    issues. Unusable portfolio history raises instead.
     """
-    if as_of is not None:
-        transactions_by_symbol = {
-            symbol: [txn for txn in trades if _parse_trade_date(txn.trade_date) <= as_of]
-            for symbol, trades in transactions_by_symbol.items()
-        }
+    transactions_by_symbol = {
+        symbol: [txn for txn in trades if _parse_trade_date(txn.trade_date) <= as_of]
+        for symbol, trades in transactions_by_symbol.items()
+    }
     first_date = _first_transaction_date(transactions_by_symbol)
     if first_date is None:
         raise HistoryUnavailable("no transaction history available to reconstruct")
-
-    end = as_of or date.today()
-    if first_date > end:
-        raise HistoryUnavailable("transaction history starts in the future")
-    date_index = pd.date_range(first_date, end, freq="D")
+    days = pd.date_range(first_date, as_of, freq="D")
     rates_by_currency: dict[str, pd.Series] = {}
 
-    shares_by_symbol = _daily_shares_by_symbol(transactions_by_symbol, date_index)
-    invested_capital, daily_delta = _invested_capital_series(transactions_by_symbol, date_index)
-
-    portfolio_value = pd.Series(0.0, index=date_index)
-    asset_class_value = pd.DataFrame(0.0, index=date_index, columns=[])
+    shares_by_symbol = _daily_shares_by_symbol(transactions_by_symbol, days)
+    purchases, sales = _daily_flows(transactions_by_symbol, days)
+    values, fx_gains = {}, {}
+    sessions = pd.DatetimeIndex([])
 
     for symbol, shares in shares_by_symbol.items():
-        if not shares.any():
-            continue
-        if current_prices is not None:
-            previous = date_index[:-1]
-            prices_eur = pd.Series(float("nan"), index=date_index)
-            if shares.iloc[:-1].any():
-                prices_eur.iloc[:-1] = _daily_prices_eur(
-                    symbol, previous, rates_by_currency
-                ).to_numpy()
-            if shares.iloc[-1] > 0:
-                prices_eur.iloc[-1] = current_prices.get(symbol) or float("nan")
-        else:
-            prices_eur = _daily_prices_eur(symbol, date_index, rates_by_currency)
+        prices = pd.Series(float("nan"), index=days)
+        rates = pd.Series(float("nan"), index=days)
+        if shares.iloc[:-1].any():
+            closed = _daily_prices_eur(symbol, days[:-1], rates_by_currency)
+            prices.iloc[:-1] = closed.prices.to_numpy()
+            rates.iloc[:-1] = closed.rates.to_numpy()
+            sessions = sessions.union(closed.sessions[shares.reindex(closed.sessions).fillna(0) > 0])
+        if shares.iloc[-1] > 0:
+            price, rate = current_quotes.get(symbol, (None, None))
+            prices.iloc[-1], rates.iloc[-1] = price or float("nan"), rate or float("nan")
         held = shares > 0
-        missing = held & prices_eur.isna()
+        missing = held & prices.isna()
         if missing.any():
             raise HistoryUnavailable(
                 f"missing or stale close or FX for {symbol} on {missing.idxmax().date()}"
             )
-        symbol_value = (shares * prices_eur).where(held, 0.0)
-        portfolio_value += symbol_value
+        values[symbol] = (shares * prices).where(held, 0.0)
+        # Yesterday's shares at today's price, for the part due to the rate alone.
+        kept = shares.shift(1, fill_value=0.0).clip(upper=shares)
+        fx_gains[symbol] = (kept * prices * (1 - rates.shift(1) / rates)).where(kept > 0, 0.0)
 
-        asset_class = asset_class_by_symbol.get(symbol, "Unknown")
-        if asset_class not in asset_class_value.columns:
-            asset_class_value[asset_class] = 0.0
-        asset_class_value[asset_class] += symbol_value
-
-    history_df = pd.DataFrame(
-        {
-            "portfolio_value": portfolio_value,
-            "invested_capital": invested_capital,
-            "net_purchases": daily_delta,
-        },
-        index=date_index,
+    by_symbol = SymbolHistory(
+        values=pd.DataFrame(values, index=days),
+        purchases=purchases,
+        sales=sales,
+        income=pd.DataFrame({
+            symbol: income_by_day(income_by_symbol.get(symbol), days) for symbol in values
+        }, index=days),
+        fx_gains=pd.DataFrame(fx_gains, index=days),
     )
+    asset_values = pd.DataFrame(index=days)
+    for symbol in values:
+        if shares_by_symbol[symbol].any():
+            asset_class = asset_class_by_symbol.get(symbol, "Unknown")
+            asset_values[asset_class] = asset_values.get(asset_class, 0.0) + values[symbol]
+
+    net = purchases.sum(axis=1) - sales.sum(axis=1)
+    daily = pd.DataFrame({
+        "portfolio_value": by_symbol.values.sum(axis=1),
+        "invested_capital": net.cumsum(),
+        "net_purchases": net,
+    }, index=days)
 
     # Benchmarks use their own closing prices through the entire range.
-    if current_prices is not None:
-        rates_by_currency.clear()
+    rates_by_currency = {}
+    opened = lookback(days)
+    benchmark_prices = pd.DataFrame(index=opened)
     for slug, (name, ticker) in BENCHMARK_TICKERS.items():
-        column = f"benchmark_{slug}"
+        daily[f"benchmark_{slug}"] = float("nan")
+        benchmark_prices[slug] = float("nan")
         try:
-            benchmark_prices_eur = _daily_prices_eur(
-                ticker, date_index, rates_by_currency, benchmark=True
-            )
-            history_df[column] = _replicate_contribution_growth(daily_delta, benchmark_prices_eur)
+            closes = _daily_prices_eur(ticker, opened, rates_by_currency, benchmark=True).prices
+            benchmark_prices[slug] = closes.ffill(limit=MAX_LOOKBACK.days)
+            daily[f"benchmark_{slug}"] = _replicate_contribution_growth(net, closes)
         except _BenchmarkUnavailable as exc:
             reason = str(exc)
         except FxError:
@@ -125,14 +138,9 @@ def build_portfolio_history(
             reason = "price history unavailable"
         else:
             continue
-        history_df[column] = float("nan")
-        message = f"{name} matched investment unavailable: {reason}."
-        if issues is not None:
-            issues.append(message)
-        else:
-            print(f"Warning: {message}", file=sys.stderr)
+        issues.append(f"{name} matched investment unavailable: {reason}.")
 
-    return history_df, asset_class_value
+    return HistoryData(daily, asset_values, by_symbol, benchmark_prices, sessions)
 
 
 def _first_transaction_date(
@@ -174,25 +182,37 @@ def _daily_shares_by_symbol(
     return result
 
 
+@dataclass(frozen=True)
+class _Prices:
+    prices: pd.Series  # EUR per share by calendar day
+    rates: pd.Series  # EUR per listing unit
+    sessions: pd.DatetimeIndex
+
+
 def _daily_prices_eur(
     symbol: str,
     days: pd.DatetimeIndex,
     rates_by_currency: dict[str, pd.Series],
     *,
     benchmark: bool = False,
-) -> pd.Series:
+) -> _Prices:
     # Portfolio values use split-adjusted closes without dividend adjustments.
-    # Preserve the existing adjusted benchmark series and its trading-day gaps.
-    start = days[0].date() if benchmark else days[0].date() - MAX_LOOKBACK
+    # Benchmarks use adjusted closes and keep their trading-day gaps.
     try:
-        closes = current_market().closes(symbol, start, days[-1].date(), adjusted=benchmark)
+        closes = current_market().closes(
+            symbol, days[0].date() - MAX_LOOKBACK, days[-1].date(), adjusted=benchmark
+        )
     except MarketDataError as exc:
         raise HistoryUnavailable(str(exc)) from exc
     if closes.empty:
         raise HistoryUnavailable(f"no price history for {symbol}")
     closes = closes.where((closes > 0) & (closes < float("inf")))
+    sessions = closes.dropna().index
     if benchmark:
+        # Only the opening day may use an earlier close.
+        opening = closes.reindex(days[:1], method="ffill", tolerance=MAX_LOOKBACK)
         closes = closes.reindex(days)
+        closes.iloc[:1] = opening
     else:
         closes = closes.reindex(days, method="ffill", tolerance=MAX_LOOKBACK)
 
@@ -203,32 +223,28 @@ def _daily_prices_eur(
     if benchmark and (closes.notna() & rates.isna()).any():
         raise FxError(f"Missing historical FX for benchmark {symbol}.")
     prices = closes * rates
-    return prices.where((prices > 0) & (prices < float("inf")))
+    return _Prices(prices.where((prices > 0) & (prices < float("inf"))), rates, sessions)
 
 
-def _invested_capital_series(
-    transactions_by_symbol: dict[str, list[Transaction]],
-    date_index: pd.DatetimeIndex,
-) -> tuple[pd.Series, pd.Series]:
-    """Returns (cumulative invested_capital, daily net cash-flow delta)."""
-    daily_delta = pd.Series(0.0, index=date_index)
+def _daily_flows(
+    transactions_by_symbol: dict[str, list[Transaction]], days: pd.DatetimeIndex
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Returns purchases including fees, and sale proceeds after fees, by day and symbol."""
+    purchases = pd.DataFrame(0.0, index=days, columns=list(transactions_by_symbol))
+    sales = purchases.copy()
     for symbol, transactions in transactions_by_symbol.items():
         for txn in transactions:
-            ts = pd.Timestamp(_parse_trade_date(txn.trade_date))
-            if ts not in daily_delta.index:
-                raise HistoryUnavailable(f"trade date outside valuation period for {symbol}")
+            day = pd.Timestamp(_parse_trade_date(txn.trade_date))
             if txn.price_eur is None or txn.commission_eur is None:
                 reason = txn.fx_issue or "Missing EUR price or commission."
-                raise HistoryUnavailable(f"cash flow unavailable for {symbol} on {ts.date()}: {reason}")
-            cash_flow = txn.quantity * txn.price_eur
-            if txn.txn_type == "BUY":
-                cash_flow += txn.commission_eur
-            else:
-                cash_flow = -(cash_flow - txn.commission_eur)
-            if not isfinite(cash_flow):
-                raise HistoryUnavailable(f"invalid EUR cash flow for {symbol} on {ts.date()}")
-            daily_delta.loc[ts] += cash_flow
-    return daily_delta.cumsum(), daily_delta
+                raise HistoryUnavailable(f"cash flow unavailable for {symbol} on {day.date()}: {reason}")
+            amount = txn.quantity * txn.price_eur
+            buying = txn.txn_type == "BUY"
+            amount += txn.commission_eur if buying else -txn.commission_eur
+            if not isfinite(amount):
+                raise HistoryUnavailable(f"invalid EUR cash flow for {symbol} on {day.date()}")
+            (purchases if buying else sales).loc[day, symbol] += amount
+    return purchases, sales
 
 
 def _replicate_contribution_growth(

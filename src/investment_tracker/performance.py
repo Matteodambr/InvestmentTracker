@@ -1,0 +1,188 @@
+"""Returns, gains and attribution from one daily history. No market or output code.
+
+Daily returns are time-weighted: purchases count from the start of the day, and sale
+proceeds and income at its end. Recorded commissions reduce the result. A window runs
+from the close of its start date to the close of its end date.
+"""
+
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
+
+import pandas as pd
+
+RESOLUTIONS = {"Daily": "D", "Weekly": "W", "Monthly": "M", "Quarterly": "Q", "Yearly": "Y"}
+RANGES = ("1D", "1W", "1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "All")
+_OFFSETS = {
+    "1W": pd.DateOffset(weeks=1), "1M": pd.DateOffset(months=1), "3M": pd.DateOffset(months=3),
+    "6M": pd.DateOffset(months=6), "1Y": pd.DateOffset(years=1), "3Y": pd.DateOffset(years=3),
+    "5Y": pd.DateOffset(years=5),
+}
+
+
+@dataclass(frozen=True)
+class SymbolHistory:
+    """Daily EUR amounts with one column per symbol, including closed positions.
+
+    An income column of NaN means dividends could not be determined for that symbol.
+    fx_gains is the part of each day's change caused by exchange rates.
+    """
+
+    values: pd.DataFrame
+    purchases: pd.DataFrame
+    sales: pd.DataFrame
+    income: pd.DataFrame
+    fx_gains: pd.DataFrame
+
+    def select(self, symbols: list[str]) -> "SymbolHistory":
+        return replace(self, **{name: frame[symbols] for name, frame in vars(self).items()})
+
+
+@dataclass(frozen=True)
+class PeriodResult:
+    label: str
+    start_date: str
+    end_date: str
+    complete: bool
+    start_value_eur: float
+    end_value_eur: float
+    net_purchases_eur: float
+    income_eur: float | None
+    gain_eur: float | None
+    return_pct: float | None
+    benchmark_return_pct: dict[str, float | None]
+
+
+@dataclass(frozen=True)
+class Contribution:
+    symbol: str
+    gain_eur: float | None
+    price_eur: float
+    fx_eur: float
+    income_eur: float | None
+
+
+def _known(value: float) -> float | None:
+    return None if pd.isna(value) else float(value)
+
+
+def daily_frame(history: SymbolHistory) -> pd.DataFrame:
+    """Aggregate the selected symbols: value, flows, income, gain and daily return."""
+    frame = pd.DataFrame({
+        name: getattr(history, name).sum(axis=1, skipna=False)
+        for name in ("values", "purchases", "sales", "income")
+    })
+    opening = frame["values"].shift(1, fill_value=0.0)
+    invested = opening + frame["purchases"]
+    frame["gain"] = frame["values"] - invested + frame["sales"] + frame["income"]
+    # Without holdings there is nothing to earn a return on, so the index stands still.
+    frame["return"] = (frame["gain"] / invested.where(invested > 0)).where(invested > 0, 0.0)
+    return frame
+
+
+def _benchmark_return(prices: pd.Series, start: pd.Timestamp, end: pd.Timestamp) -> float | None:
+    first, last = prices.get(start, float("nan")), prices.get(end, float("nan"))
+    return _known((last / first - 1) * 100)
+
+
+def measure(
+    frame: pd.DataFrame, benchmarks: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp,
+    *, label: str, complete: bool = True,
+) -> PeriodResult:
+    """Everything after the close on start, up to and including end."""
+    days = frame.loc[start + pd.Timedelta(days=1) : end]
+    opening = frame["values"].get(start, 0.0)
+    return PeriodResult(
+        label=label,
+        start_date=start.date().isoformat(), end_date=end.date().isoformat(), complete=complete,
+        start_value_eur=float(opening), end_value_eur=float(days["values"].iloc[-1]),
+        net_purchases_eur=float(days["purchases"].sum() - days["sales"].sum()),
+        income_eur=_known(days["income"].sum(skipna=False)),
+        gain_eur=_known(days["gain"].sum(skipna=False)),
+        return_pct=_known(((1 + days["return"]).prod(skipna=False) - 1) * 100),
+        benchmark_return_pct={
+            key: _benchmark_return(benchmarks[key], start, end) for key in benchmarks
+        },
+    )
+
+
+def range_start(name: str, frame: pd.DataFrame, sessions: pd.DatetimeIndex) -> pd.Timestamp | None:
+    """Opening date of a named range, or None when the history is too short."""
+    inception, end = frame.index[0] - pd.Timedelta(days=1), frame.index[-1]
+    if name == "All":
+        return inception
+    if name == "1D":
+        # Compare the latest two closes, including over a weekend or holiday.
+        return sessions[-2] if len(sessions) > 1 else None
+    if name == "YTD":
+        start = pd.Timestamp(end.year - 1, 12, 31)
+        return max(start, inception)
+    start = end - _OFFSETS[name]
+    return start if start >= inception else None
+
+
+def range_results(
+    frame: pd.DataFrame, benchmarks: pd.DataFrame, sessions: pd.DatetimeIndex
+) -> list[PeriodResult]:
+    results = []
+    for name in RANGES:
+        start = range_start(name, frame, sessions)
+        if start is not None and start < frame.index[-1]:
+            results.append(measure(frame, benchmarks, start, frame.index[-1], label=name))
+    return results
+
+
+def period_results(
+    frame: pd.DataFrame, benchmarks: pd.DataFrame, resolution: str,
+    start: pd.Timestamp | None = None, end: pd.Timestamp | None = None,
+) -> list[PeriodResult]:
+    """Split a window into calendar periods. Their returns compound to the window's return."""
+    end = end or frame.index[-1]
+    start = start if start is not None else frame.index[0] - pd.Timedelta(days=1)
+    days = frame.loc[start + pd.Timedelta(days=1) : end].index
+    results = []
+    for period, group in days.to_series().groupby(days.to_period(RESOLUTIONS[resolution])):
+        first, last = group.iloc[0], group.iloc[-1]
+        whole = first <= period.start_time and last >= period.end_time.normalize()
+        # Today is still in progress at every resolution.
+        label = f"{first.date()}" if resolution == "Daily" else str(period).replace("/", " to ")
+        results.append(measure(
+            frame, benchmarks, first - pd.Timedelta(days=1), last, label=label, complete=bool(whole)
+        ))
+    return results
+
+
+def contributions(
+    history: SymbolHistory, start: pd.Timestamp, end: pd.Timestamp
+) -> list[Contribution]:
+    """EUR gain by symbol, largest first. Price covers execution prices and commissions."""
+    window = slice(start + pd.Timedelta(days=1), end)
+    results = []
+    for symbol in history.values:
+        values = history.values[symbol]
+        purchases, sales = history.purchases[symbol].loc[window], history.sales[symbol].loc[window]
+        opening = values.get(start, 0.0)
+        if not opening and not purchases.any() and not sales.any():
+            continue
+        capital = values.loc[window].iloc[-1] - opening - purchases.sum() + sales.sum()
+        fx = history.fx_gains[symbol].loc[window].sum()
+        income = history.income[symbol].loc[window].sum(skipna=False)
+        results.append(Contribution(
+            symbol, _known(capital + income), float(capital - fx), float(fx), _known(income)
+        ))
+    return sorted(results, key=lambda c: -(c.gain_eur if c.gain_eur is not None else c.price_eur))
+
+
+def income_by_day(income: dict[date, float] | None, days: pd.DatetimeIndex) -> pd.Series:
+    if income is None:
+        return pd.Series(float("nan"), index=days)
+    series = pd.Series(0.0, index=days)
+    for day, amount in income.items():
+        # Entitlement on the first day is impossible, and later events are not known yet.
+        if days[0].date() <= day <= days[-1].date():
+            series[pd.Timestamp(day)] += amount
+    return series
+
+
+def lookback(days: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Include the close before the first trade, where the full period opens."""
+    return pd.date_range(days[0] - timedelta(days=1), days[-1], freq="D")

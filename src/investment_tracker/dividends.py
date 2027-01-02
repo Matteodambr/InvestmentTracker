@@ -80,8 +80,8 @@ def _check_splits(
 def fetch_dividend_estimates(
     symbol: str, transactions: list[Transaction], *, splits: tuple[Split, ...] = (),
     warnings: list[str],
-) -> dict[int, float] | None:
-    """Estimated gross EUR by ex-date year. None means unavailable, {} means no income."""
+) -> dict[date, float] | None:
+    """Estimated gross EUR by ex-date. None means unavailable, {} means no income."""
     if not transactions:
         return {}
     actions = current_market().actions(symbol)
@@ -92,7 +92,7 @@ def fetch_dividend_estimates(
     trades = sorted(transactions, key=lambda t: t.trade_date)
     _check_splits(symbol, actions["splits"], trades, splits, warnings)
 
-    by_year = defaultdict(Decimal)
+    by_date = defaultdict(Decimal)
     shares = Decimal(0)
     index = 0
     for raw_day, amount, currency in actions["dividends"]:
@@ -119,5 +119,5 @@ def fetch_dividend_estimates(
                 warnings.append(f"Ambiguous dividend units for {symbol}.")
                 return None
         rate = eur_rate_on_date(currency, day)
-        by_year[ex_date.year] += shares * Decimal(str(amount)) * Decimal(str(rate))
-    return {year: float(amount) for year, amount in by_year.items()}
+        by_date[ex_date] += shares * Decimal(str(amount)) * Decimal(str(rate))
+    return {day: float(amount) for day, amount in by_date.items()}

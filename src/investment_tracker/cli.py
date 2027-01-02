@@ -4,6 +4,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
+from investment_tracker.charges import load_rates
 from investment_tracker.config import load_refresh_config, load_saved_splits, load_tax_config
 from investment_tracker.discovery import find_portfolio_csv
 from investment_tracker.engine import build_report
@@ -121,6 +122,7 @@ def _report(args: argparse.Namespace, store: Store, market: MarketData, alias: s
         include_history=not args.no_history and (bool(args.json) or not args.no_pdf),
         market=market,
         received_at=export.first_received_at,
+        fund_rates=load_rates(default_home()),
     )
     data = snapshot(report)
     record_valuation(store, data)

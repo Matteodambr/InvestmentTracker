@@ -3,20 +3,28 @@
 import hashlib
 import io
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from functools import cached_property
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from investment_tracker.charges import (
+    FUND_CLASSES, ChargeSummary, FundRate, calculate_charges, provider_rate,
+)
 from investment_tracker.allocation import AllocationRow, build_allocations
 from investment_tracker.config import TaxConfig
 from investment_tracker.dividends import fetch_dividend_estimates
-from investment_tracker.enrich import enrich_positions
+from investment_tracker.enrich import asset_class, enrich_positions
 from investment_tracker.fx import FxError
-from investment_tracker.history import HistoryUnavailable, build_portfolio_history
+from investment_tracker.history import HistoryData, HistoryUnavailable, build_portfolio_history
 from investment_tracker.importer import Split, parse_portfolio
 from investment_tracker.market import MarketData, current_market, market_session
 from investment_tracker.models import Transaction
+from investment_tracker.performance import (
+    Contribution, PeriodResult, contributions, daily_frame, period_results, range_results,
+    range_start,
+)
 from investment_tracker.portfolio import build_positions_and_transactions
 from investment_tracker.quotes import QuoteBook
 from investment_tracker.simulate import build_simulated_position
@@ -37,12 +45,24 @@ class Period:
 
 
 @dataclass(frozen=True)
+class Performance:
+    frame: pd.DataFrame
+    ranges: list[PeriodResult]
+    monthly: list[PeriodResult]
+    yearly: list[PeriodResult]
+    contributions: dict[str, list[Contribution]]
+
+
+@dataclass(frozen=True)
 class History:
     status: str
     issues: tuple[str, ...] = ()
-    daily: pd.DataFrame | None = None
-    asset_values: pd.DataFrame | None = None
+    data: HistoryData | None = None
     asset_weights: pd.DataFrame | None = None
+
+    @property
+    def daily(self) -> pd.DataFrame | None:
+        return None if self.data is None else self.data.daily
 
 
 @dataclass(frozen=True)
@@ -75,6 +95,8 @@ class PortfolioReport:
     allocations: dict[str, list[AllocationRow]] | None
     history: History
     freshness: Freshness
+    charges: ChargeSummary
+    rates: dict[str, list[FundRate]]
 
     @property
     def status(self) -> str:
@@ -97,6 +119,27 @@ class PortfolioReport:
     def issues(self) -> list[str]:
         return list(dict.fromkeys([*self.valuation.issues, *self.history.issues]))
 
+    @cached_property
+    def performance(self) -> Performance | None:
+        """Time-weighted results for the whole portfolio, before any simulated purchases."""
+        data = self.history.data
+        if data is None:
+            return None
+        frame = daily_frame(data.by_symbol)
+        ranges = range_results(frame, data.benchmark_prices, data.sessions)
+        year = range_start("YTD", frame, data.sessions)
+        everything = range_start("All", frame, data.sessions)
+        end = frame.index[-1]
+        return Performance(
+            frame=frame, ranges=ranges,
+            monthly=period_results(frame, data.benchmark_prices, "Monthly"),
+            yearly=period_results(frame, data.benchmark_prices, "Yearly"),
+            contributions={
+                "YTD": contributions(data.by_symbol, year, end),
+                "All": contributions(data.by_symbol, everything, end),
+            },
+        )
+
     @property
     def period(self) -> Period | None:
         """Inception through last daily valuation, before any simulated purchases."""
@@ -117,15 +160,19 @@ class PortfolioReport:
         )
 
 
-def _history(transactions: dict[str, list[Transaction]], valuation: Valuation) -> History:
+def _history(
+    transactions: dict[str, list[Transaction]], valuation: Valuation,
+    dividends: dict[str, dict[date, float] | None],
+) -> History:
     issues = []
     holdings = [p for p in valuation.positions if not p.simulated]
-    classes = {p.symbol: p.asset_class for p in holdings}
-    prices = {p.symbol: p.current_price for p in holdings}
+    classes = {symbol: asset_class(current_market().profile(symbol)) for symbol in transactions}
+    quotes = {p.symbol: (p.current_price, p.eur_conversion_rate) for p in holdings}
     day = valuation.as_of.astimezone(REPORT_ZONE).date()
     try:
-        daily, assets = build_portfolio_history(
-            transactions, classes, as_of=day, issues=issues, current_prices=prices
+        data = build_portfolio_history(
+            transactions, classes, as_of=day, issues=issues, current_quotes=quotes,
+            income_by_symbol=dividends,
         )
     except (HistoryUnavailable, FxError) as exc:
         return History("unavailable", (f"History unavailable: {exc}", *current_market().take_notes()))
@@ -134,8 +181,24 @@ def _history(transactions: dict[str, list[Transaction]], valuation: Valuation) -
         return History("unavailable", (f"History unavailable ({type(exc).__name__} while reading market data).",))
 
     issues.extend(current_market().take_notes())
-    weights = assets.div(daily["portfolio_value"].where(daily["portfolio_value"] > 0), axis=0) * 100
-    return History("partial" if issues else "complete", tuple(issues), daily, assets, weights)
+    total = data.daily["portfolio_value"]
+    weights = data.asset_values.div(total.where(total > 0), axis=0) * 100
+    return History("partial" if issues else "complete", tuple(issues), data, weights)
+
+
+def _charges(
+    market: MarketData, valuation: Valuation, transactions: dict[str, list[Transaction]],
+    history: History, own_rates: dict[str, list[FundRate]],
+) -> tuple[ChargeSummary, dict[str, list[FundRate]]]:
+    """A rate recorded by the user takes precedence over the provider's undated figure."""
+    day = valuation.as_of.astimezone(REPORT_ZONE).date()
+    funds = {s for s in transactions if asset_class(market.profile(s)) in FUND_CLASSES}
+    rates = {}
+    for symbol in funds:
+        provider = provider_rate(symbol, market.profile(symbol), day)
+        rates[symbol] = own_rates.get(symbol) or ([provider] if provider else [])
+    values = history.data.by_symbol.values if history.data else None
+    return calculate_charges(valuation.positions, rates, day, values, funds), rates
 
 
 def _freshness(market: MarketData, valuation: Valuation, received_at: datetime | None) -> Freshness:
@@ -165,6 +228,7 @@ def build_report(
     include_history: bool = True,
     market: MarketData | None = None,
     received_at: datetime | None = None,
+    fund_rates: dict[str, list[FundRate]] | None = None,
 ) -> PortfolioReport:
     """Parse the original bytes once. Simulations never enter the transaction ledger.
 
@@ -172,14 +236,15 @@ def build_report(
     """
     with market_session(market):
         return _build(
-            raw, taxes, alias, splits, simulations, include_history, received_at
+            raw, taxes, alias, splits, simulations, include_history, received_at,
+            fund_rates or {},
         )
 
 
 def _build(
     raw: bytes, taxes: TaxConfig, alias: str, splits: tuple[Split, ...],
     simulations: tuple[tuple[str, float], ...], include_history: bool,
-    received_at: datetime | None,
+    received_at: datetime | None, own_rates: dict[str, list[FundRate]],
 ) -> PortfolioReport:
     market = current_market()
     if not alias.strip():
@@ -233,11 +298,13 @@ def _build(
         if valuation.status == "failed":
             history = History("unavailable", ("History skipped because valuation failed.",))
         else:
-            history = _history(transactions, valuation)
+            history = _history(transactions, valuation, dividends)
 
+    charges, rates = _charges(market, valuation, transactions, history, own_rates)
     return PortfolioReport(
         alias=alias.strip(), checksum=hashlib.sha256(raw).hexdigest(),
         read_at=read_at, generated_at=datetime.now(UTC), splits=splits,
         transactions=transactions, valuation=valuation, allocations=allocations, history=history,
         freshness=_freshness(market, valuation, received_at),
+        charges=charges, rates=rates,
     )

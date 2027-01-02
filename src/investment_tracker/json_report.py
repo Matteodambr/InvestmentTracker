@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 
 import pandas as pd
 
+from investment_tracker.charges import ChargeSummary
 from investment_tracker.engine import History, PortfolioReport, REPORT_ZONE
 from investment_tracker.history import BENCHMARK_TICKERS
 from investment_tracker.store import Store
@@ -16,7 +17,7 @@ from investment_tracker.store import Store
 FORMAT = "investment-tracker"
 SCHEMA_VERSION = "1.1"
 _READABLE_VERSIONS = {"0.1", "1.0", SCHEMA_VERSION}
-CALCULATION_VERSION = "1.0"
+CALCULATION_VERSION = "1.1"
 
 
 def _trade_day(day: str) -> str:
@@ -32,7 +33,7 @@ def _daily_records(history: History) -> list[dict] | None:
         return None
     rows = []
     for day, amounts, weights in zip(
-        history.daily.itertuples(), history.asset_values.to_dict("records"),
+        history.daily.itertuples(), history.data.asset_values.to_dict("records"),
         history.asset_weights.to_dict("records"), strict=True,
     ):
         rows.append({
@@ -49,9 +50,21 @@ def _daily_records(history: History) -> list[dict] | None:
     return rows
 
 
+def _charges(summary: ChargeSummary) -> dict:
+    data = asdict(summary)
+    for fund in data["funds"]:
+        if fund["rate"]:
+            fund["rate"] = {
+                key: value.isoformat() if isinstance(value, date) else value
+                for key, value in fund["rate"].items()
+            }
+    return data
+
+
 def snapshot(result: PortfolioReport) -> dict:
     report = result.valuation
     period = result.period
+    performance = result.performance
     trades = sorted(
         ((symbol, trade) for symbol, group in result.transactions.items() for trade in group),
         key=lambda item: item[1].trade_date,
@@ -150,7 +163,8 @@ def snapshot(result: PortfolioReport) -> dict:
         "period": None if period is None else {
             **asdict(period),
             "method": "holdings_change_less_net_purchases_plus_estimated_income",
-            "time_weighted_return_pct": None,
+            "time_weighted_return_pct": performance.ranges[-1].return_pct,
+            # The export has no cash balances, deposits or withdrawals.
             "money_weighted_return_pct": None,
         },
         "history": {
@@ -164,7 +178,18 @@ def snapshot(result: PortfolioReport) -> dict:
             },
             "daily": _daily_records(result.history),
         },
-        "fund_charges": {"status": "not_calculated"},
+        "performance": None if performance is None else {
+            "method": "time_weighted_daily_purchases_at_start_sales_and_income_at_end",
+            "boundary": "holdings_only",
+            "benchmark_basis": "adjusted_close_total_return_eur",
+            "ranges": [asdict(row) for row in performance.ranges],
+            "monthly": [asdict(row) for row in performance.monthly],
+            "yearly": [asdict(row) for row in performance.yearly],
+            "contributions": {
+                key: [asdict(row) for row in rows] for key, rows in performance.contributions.items()
+            },
+        },
+        "fund_charges": _charges(result.charges),
         "realized_gain_eur_by_symbol": report.realized_by_symbol,
         "estimated_dividends_eur_by_symbol_and_year": report.dividends_by_year,
     }

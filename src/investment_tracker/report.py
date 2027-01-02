@@ -11,7 +11,10 @@ from rich.table import Table
 
 from investment_tracker import charts
 from investment_tracker.allocation import AllocationRow
+from investment_tracker.charges import ChargeSummary
 from investment_tracker.engine import Freshness, PortfolioReport, REPORT_ZONE
+from investment_tracker.history import BENCHMARK_TICKERS
+from investment_tracker.performance import PeriodResult
 from investment_tracker.valuation import Valuation
 
 _CHROME_CANDIDATES = (
@@ -106,6 +109,13 @@ def render_report(result: PortfolioReport, pdf_path: Path | None = None) -> None
     _render_positions_table(console, report)
     if report.simulated:
         console.print("[yellow]† Simulated purchase. The original transaction history is unchanged.[/yellow]")
+
+    if result.performance is not None:
+        console.print()
+        console.print(_performance_table(result.performance.ranges))
+    if result.charges.funds:
+        console.print()
+        console.print(_charges_table(result.charges))
 
     html = console.export_html(inline_styles=True) if pdf_path is not None else None
     allocation_html = []
@@ -322,6 +332,52 @@ def _add_summary_row(
         else ("n/a" if income_row else ""),
         "",
     )
+
+
+def _performance_table(rows: list[PeriodResult]) -> Table:
+    table = Table(title="Performance (holdings only, time-weighted)")
+    table.add_column("Period")
+    table.add_column("Gain", justify="right", no_wrap=True)
+    table.add_column("Return", justify="right", no_wrap=True)
+    for name, _ in BENCHMARK_TICKERS.values():
+        table.add_column(name, justify="right")
+    for row in rows:
+        style = _gain_loss_style(row.gain_eur)
+        table.add_row(
+            row.label, f"[{style}]{_fmt_money(row.gain_eur)}[/{style}]",
+            f"[{style}]{_fmt_pct(row.return_pct)}[/{style}]",
+            *(_fmt_pct(row.benchmark_return_pct.get(key)) for key in BENCHMARK_TICKERS),
+        )
+    return table
+
+
+def _charges_table(charges: ChargeSummary) -> Table:
+    table = Table(title="Recurring fund charges (already reflected in prices)")
+    for column in ("Fund", "Annual rate", "Source"):
+        table.add_column(column, justify="right" if column == "Annual rate" else "left")
+    table.add_column("Estimate per year", justify="right")
+    table.add_column("Since purchase", justify="right")
+    for fund in charges.funds:
+        rate = fund.rate
+        since = _fmt_money(fund.since_purchase_eur)
+        if fund.projected and fund.since_purchase_eur is not None:
+            since += " ~"
+        elif fund.missing_days and fund.since_purchase_eur is not None:
+            since += " (part)"
+        table.add_row(
+            fund.symbol, "Unknown" if rate is None else f"{rate.annual_pct:.2f}%",
+            "" if rate is None else rate.source, _fmt_money(fund.annual_estimate_eur), since,
+        )
+    table.add_section()
+    table.add_row(
+        "Funds with known rates",
+        "n/a" if charges.weighted_rate_pct is None else f"{charges.weighted_rate_pct:.2f}%",
+        "" if charges.coverage_pct is None else f"{charges.coverage_pct:.1f}% of fund value",
+        _fmt_money(charges.annual_estimate_eur), _fmt_money(charges.since_purchase_eur),
+    )
+    if any(fund.projected for fund in charges.funds):
+        table.caption = "~ Uses today's rate for the whole period, as the source gives no start date."
+    return table
 
 
 def _build_allocation_table(rows: list[AllocationRow], title: str) -> Table:

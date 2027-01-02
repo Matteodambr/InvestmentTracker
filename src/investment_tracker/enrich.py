@@ -34,6 +34,11 @@ _SECTOR_LABELS = {
 }
 
 
+def asset_class(info: dict) -> str:
+    quote_type = info.get("quoteType", "")
+    return _ASSET_CLASS_LABELS.get(quote_type, quote_type or "Unknown")
+
+
 def enrich_positions(positions: list[Position], *, quotes: QuoteBook) -> list[EnrichedPosition]:
     enriched: list[EnrichedPosition] = []
 
@@ -46,7 +51,6 @@ def enrich_positions(positions: list[Position], *, quotes: QuoteBook) -> list[En
             target_mean_price = positive_price(target * quote.eur_rate)
 
         quote_type = info.get("quoteType", "")
-        asset_class = _ASSET_CLASS_LABELS.get(quote_type, quote_type or "Unknown")
 
         sector = info.get("sector") or "Unknown"
         sector_weightings = None
@@ -66,7 +70,7 @@ def enrich_positions(positions: list[Position], *, quotes: QuoteBook) -> list[En
                 current_price=quote.price_eur,
                 sector=sector,
                 industry=info.get("industry") or "Unknown",
-                asset_class=asset_class,
+                asset_class=asset_class(info),
                 sector_weightings=sector_weightings,
                 country_weightings=country_weightings,
                 country=info.get("country") or "Unknown",

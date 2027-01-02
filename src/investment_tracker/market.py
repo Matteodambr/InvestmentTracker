@@ -23,7 +23,7 @@ _SAME_CLOSE = 1e-4
 _INFO_FIELDS = (
     "symbol", "currency", "regularMarketPrice", "regularMarketTime", "exchangeTimezoneName",
     "exchange", "isin", "quoteType", "sector", "industry", "country", "longName", "shortName",
-    "targetMeanPrice",
+    "targetMeanPrice", "netExpenseRatio",
 )
 
 
