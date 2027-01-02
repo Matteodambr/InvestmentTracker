@@ -86,34 +86,6 @@ class EnrichedPosition:
             return None
         return (self.target_mean_price / self.current_price - 1) * 100
 
-    def dividends_net_of_tax(self, dividends_tax_rate: float) -> float | None:
-        if self.dividends_received is None:
-            return None
-        return self.dividends_received * (1 - dividends_tax_rate)
-
-    def realized_capital_gain_net_of_tax(self, capital_gains_tax_rate: float) -> float | None:
-        if self.realized_capital_gain is None:
-            return None
-        if self.realized_capital_gain > 0:
-            return self.realized_capital_gain * (1 - capital_gains_tax_rate)
-        return self.realized_capital_gain
-
-    @property
-    def total_return(self) -> float | None:
-        if self.dividends_received is None or self.gain_loss is None or self.realized_capital_gain is None:
-            return None
-        return self.gain_loss + self.dividends_received + self.realized_capital_gain
-
-    def total_return_net_of_tax(self, capital_gains_tax_rate: float, dividends_tax_rate: float) -> float | None:
-        income = self.dividends_net_of_tax(dividends_tax_rate)
-        realized = self.realized_capital_gain_net_of_tax(capital_gains_tax_rate)
-        if income is None or realized is None or self.gain_loss is None:
-            return None
-        capital_gain_net = (
-            self.gain_loss * (1 - capital_gains_tax_rate) if self.gain_loss > 0 else self.gain_loss
-        )
-        return capital_gain_net + income + realized
-
     def weight_pct(self, total_portfolio_value: float | None) -> float | None:
         if not total_portfolio_value or self.market_value is None:
             return None

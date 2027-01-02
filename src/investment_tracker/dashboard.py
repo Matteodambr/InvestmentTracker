@@ -20,11 +20,13 @@ from werkzeug.serving import make_server
 from investment_tracker import performance as perf
 from investment_tracker.allocation import build_allocations
 from investment_tracker.charges import FUND_CLASSES, FundCharge, calculate_charges, cost_by_day
+from investment_tracker.config import TaxConfig
 from investment_tracker.discovery import NoPortfolioError
-from investment_tracker.engine import REPORT_ZONE, PortfolioReport
+from investment_tracker.engine import REPORT_ZONE, PortfolioReport, totals_for
 from investment_tracker.history import BENCHMARK_TICKERS
 from investment_tracker.report import freshness_line
 from investment_tracker.updates import release_url
+from investment_tracker.valuation import Totals
 
 _PORTFOLIO, _BENCHMARK, _CONTEXT = "#1764ae", "#c06020", "#62758a"
 _GAIN, _LOSS = "#1a7340", "#b3261e"
@@ -41,12 +43,17 @@ _HINTS = {
     "your next purchases, so it is not counted twice and this never goes below zero.",
     "Gain": "How much your investments have earned in the selected range: price changes on what you hold, "
     "profit or loss on what you sold, and dividends before tax.",
+    "Gain after tax": "What would be left of your whole gain if you sold everything today. It is always counted "
+    "from your first purchase, whatever range is selected. The table below shows how it is worked out. Your bank "
+    "may calculate some taxes differently.",
+    "From gain to gain after tax": "Tax on sales is already paid. Tax on what you still hold is due only when you "
+    "sell. Stamp duty is a yearly tax on the value of your holdings, usually taken from your cash account. You "
+    "can change every rate in config.toml.",
     "Return on your money": "Your gain divided by the money you put in during the range plus what your holdings "
     "were worth at its start. This is the best answer to \"how much have I made?\"",
     "Compared with": "How much more or less you have gained than if you had put the same money into this fund on "
     "the same days. The fund's dividends are included. When you sell and wait to buy again, the comparison stays "
     "invested.",
-    "Open positions": "How many different instruments you own now. Ones you sold completely are not counted.",
     "Value and money put in": "While all your money is invested, the gap between the lines is your gain, apart "
     "from dividends. After a sale, the value drops until you buy again, because your CSV does not show cash. The "
     "money you put in stays the same.",
@@ -246,10 +253,15 @@ def _no_history(s: Selection) -> html.Div:
 def _overview(s: Selection) -> list:
     value_label = "Filtered subtotal" if s.filtered else "Holdings value"
     valued = s.report.valuation.as_of.astimezone(REPORT_ZONE)
-    tiles = [_tile(value_label, _money(s.value), f"Valued {valued:%Y-%m-%d %H:%M}", "Holdings value")]
+    count = sum(not p.simulated for p in s.positions)
+    tiles = [_tile(
+        value_label, _money(s.value),
+        f"{count} position{'' if count == 1 else 's'}, valued {valued:%Y-%m-%d %H:%M}", "Holdings value",
+    )]
     children = []
     if s.frame is not None:
         result = s.result
+        totals = totals_for(s.report.valuation, s.report.instruments, s.report.history, s.symbols)
         other = result.benchmark_gain_eur(s.benchmark)
         gap = None if other is None or result.gain_eur is None else result.gain_eur - other
         waiting = result.money_in_eur - result.net_purchases_eur
@@ -257,6 +269,7 @@ def _overview(s: Selection) -> list:
             _tile("Money put in", _money(result.money_in_eur),
                   f"{_money(waiting)} from sales not reinvested" if waiting >= 0.005 else "New money only"),
             _tile("Gain", _money(result.gain_eur), f"Including {_money(result.income_eur)} in dividends"),
+            _tile("Gain after tax", _money(totals.total_gain_net), "If you sold everything today"),
             _tile("Return on your money", _pct(result.money_return_pct),
                   f"{s.start + pd.Timedelta(days=1):%Y-%m-%d} to {result.end_date}"),
             _tile(f"Compared with {s.benchmark_name}", ("+" if gap and gap > 0 else "") + _money(gap),
@@ -271,8 +284,31 @@ def _overview(s: Selection) -> list:
         children.append(_panel(
             "Value and money put in", _graph(fig),
         ))
-    tiles.append(_tile("Open positions", str(sum(not p.simulated for p in s.positions))))
+        children.append(_tax_breakdown(totals, s.report.valuation.taxes))
     return [html.Div(tiles, className="tiles"), *children]
+
+
+def _tax_breakdown(totals: Totals, taxes: TaxConfig) -> html.Section:
+    def tax(gross: float | None, net: float | None) -> float | None:
+        return None if gross is None or net is None else net - gross
+
+    gains = f"{taxes.capital_gains_tax_rate:.0%}"
+    rows = [
+        ("Gain since your first purchase", totals.total_gain),
+        (f"Tax on gains from sales ({gains})", tax(totals.realized_gain, totals.realized_gain_net)),
+        (f"Tax on holdings if sold today ({gains})",
+         tax(totals.unrealized_gain, totals.unrealized_gain_net)),
+        (f"Tax on dividends ({taxes.dividends_tax_rate:.0%}, US ones also {taxes.us_dividend_withholding_rate:.0%})",
+         tax(totals.estimated_dividends, totals.estimated_dividends_net)),
+        (f"Stamp duty ({taxes.stamp_duty_rate * 100:g}% of value a year)",
+         None if totals.stamp_duty is None else -totals.stamp_duty),
+        ("Gain after tax", totals.total_gain_net),
+    ]
+    return _panel("From gain to gain after tax", _table(
+        [_column("Estimate", "item"), _column("Amount €", "amount", "signed")],
+        [{"item": item, "amount": amount} for item, amount in rows],
+        style_data_conditional=[{"if": {"row_index": len(rows) - 1}, "fontWeight": 600}],
+    ))
 
 
 def _holdings(s: Selection) -> list:
@@ -507,6 +543,7 @@ def _dividends(s: Selection) -> list:
     summary = perf.dividend_summary(
         data.by_symbol.select(s.symbols), data.benchmark_prices, data.sessions,
         s.start, s.end, s.resolution, real,
+        {x: s.report.valuation.taxes.dividend_share_kept(s.report.instruments[x].country) for x in s.symbols},
     )
     missing = ", ".join(summary.unavailable)
     about = _panel(
@@ -517,17 +554,16 @@ def _dividends(s: Selection) -> list:
                   f"{'it' if len(summary.unavailable) == 1 else 'them'} out.", className="error")]
           if missing else []),
     )
-    tax = s.report.valuation.taxes.dividends_tax_rate
 
-    def after_tax(amount: float | None) -> str:
-        return "Needs 12 months of history" if amount is None else f"About {_money(amount * (1 - tax))} after tax"
+    def after_tax(net: float | None) -> str:
+        return "Needs 12 months of history" if net is None else f"About {_money(net)} after tax"
 
     if summary.range_eur is None:
         return [about]
     year = summary.last_year_eur
     tiles = html.Div([
-        _tile("Dividends in this range", _money(summary.range_eur), after_tax(summary.range_eur)),
-        _tile("Last 12 months", _money(year), after_tax(year)),
+        _tile("Dividends in this range", _money(summary.range_eur), after_tax(summary.range_net_eur)),
+        _tile("Last 12 months", _money(year), after_tax(summary.last_year_net_eur)),
         _tile("Average per month", _money(None if year is None else year / 12),
               "" if year is None else "Over the last 12 months"),
         _tile("Yield on current value", "n/a" if summary.yield_pct is None else f"{summary.yield_pct:.2f}%",

@@ -267,7 +267,7 @@ def _render_positions_table(console: Console, report: Valuation) -> None:
     _add_summary_row(table, "Estimated dividends", dividends=totals.estimated_dividends, income_row=True)
     _add_summary_row(
         table,
-        f"Estimated net ({tax_config.dividends_tax_rate:.0%} tax)",
+        "Estimated net (after tax)",
         dividends=totals.estimated_dividends_net,
         income_row=True,
     )
@@ -298,7 +298,15 @@ def _render_positions_table(console: Console, report: Valuation) -> None:
         table, "Total (realized + unrealized)",
         market_value=total_value, gain_loss=totals.total_gain, show_market_value=True,
     )
-    _add_summary_row(table, "Total net (after tax)", gain_loss=totals.total_gain_net)
+    if totals.stamp_duty:
+        _add_summary_row(
+            table, f"Stamp duty ({tax_config.stamp_duty_rate:.1%} a year)", gain_loss=-totals.stamp_duty)
+    _add_summary_row(
+        table,
+        "Total net (before stamp duty)" if totals.stamp_duty is None and tax_config.stamp_duty_rate
+        else "Total net (after tax)",
+        gain_loss=totals.total_gain_net,
+    )
 
     table.caption = (
         "[bold blue]* Estimated liquidation value. Market value includes open holdings only. "

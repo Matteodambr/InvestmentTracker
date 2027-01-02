@@ -97,7 +97,13 @@ Edit `config.toml`. The defaults are the Italian 26%.
 - `offset_losses = true` taxes your total gain, so losses reduce it. `false` taxes each
   winning position separately.
 
-After-tax figures are estimates and leave out foreign withholding tax.
+- `us_dividend_withholding_rate` is taken first from dividends of US companies (15%).
+- `stamp_duty_rate` is the yearly *imposta di bollo* on your holdings (0.2%). Set it to 0 if
+  your bank does not charge it.
+
+**Gain after tax** on the dashboard is what would be left if you sold everything today. It is an
+estimate: withholding in other countries is not included, and your bank may calculate some
+taxes differently.
 
 </details>
 

@@ -8,6 +8,8 @@ from pathlib import Path
 _DEFAULT_CAPITAL_GAINS_TAX_RATE = 0.26
 _DEFAULT_DIVIDENDS_TAX_RATE = 0.26
 _DEFAULT_OFFSET_LOSSES = True
+_DEFAULT_US_WITHHOLDING_RATE = 0.15
+_DEFAULT_STAMP_DUTY_RATE = 0.002
 
 _CONFIG_PATH = Path("config.toml")
 
@@ -20,6 +22,14 @@ class TaxConfig:
     # capital gains on others, so unrealized tax is only owed on the
     # portfolio's net gain across all still-held positions, not per position.
     offset_losses: bool = _DEFAULT_OFFSET_LOSSES
+    # Taken in the United States before dividends_tax_rate applies to the rest.
+    us_dividend_withholding_rate: float = _DEFAULT_US_WITHHOLDING_RATE
+    # Italian "imposta di bollo", per year on the value of the holdings.
+    stamp_duty_rate: float = _DEFAULT_STAMP_DUTY_RATE
+
+    def dividend_share_kept(self, country: str | None) -> float:
+        withheld = self.us_dividend_withholding_rate if country == "United States" else 0.0
+        return (1 - withheld) * (1 - self.dividends_tax_rate)
 
 
 REFRESH_MODES = ("auto", "manual", "offline", "refresh")
@@ -56,6 +66,9 @@ def load_tax_config(config_path: Path = _CONFIG_PATH) -> TaxConfig:
         capital_gains_tax_rate=data.get("capital_gains_tax_rate", _DEFAULT_CAPITAL_GAINS_TAX_RATE),
         dividends_tax_rate=data.get("dividends_tax_rate", _DEFAULT_DIVIDENDS_TAX_RATE),
         offset_losses=data.get("offset_losses", _DEFAULT_OFFSET_LOSSES),
+        us_dividend_withholding_rate=data.get(
+            "us_dividend_withholding_rate", _DEFAULT_US_WITHHOLDING_RATE),
+        stamp_duty_rate=data.get("stamp_duty_rate", _DEFAULT_STAMP_DUTY_RATE),
     )
 
 

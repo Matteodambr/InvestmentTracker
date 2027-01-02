@@ -1,11 +1,19 @@
 # TAX RATES ON CAPITAL/DIVIDEND GAINS
 # ============================================================================
 # Tax rates applied to retrieve "net" values. Defaults match the
-# Italian flat "imposta sostitutiva" of 26%. Foreign-source dividends are also
-# subject to withholding tax in the source country before reaching you, which
-# this report does not model — treat net figures as an approximation.
+# Italian flat "imposta sostitutiva" of 26%. Treat net figures as an approximation.
 capital_gains_tax_rate = 0.26
 dividends_tax_rate = 0.26
+
+# Taken in the United States from dividends of US companies, before the rate above
+# applies to what is left. Withholding in other countries is not included.
+us_dividend_withholding_rate = 0.15
+
+# STAMP DUTY
+# ============================================================================
+# Yearly "imposta di bollo" on the value of your holdings. 0.002 is 0.2% a year.
+# Set it to 0 if your bank does not charge it.
+stamp_duty_rate = 0.002
 
 # TAX EXEMPTIONS ON CAPITAL LOSSES
 # ============================================================================

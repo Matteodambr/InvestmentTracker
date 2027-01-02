@@ -44,7 +44,9 @@ A null amount indicates that it cannot be determined. Zero is a known value.
   means no estimated income for the symbol. A null entry means unavailable.
 - `totals_eur` separates current holdings value, open cost basis, realised and
   unrealised gains, estimated dividends, combined gains and net liquidation
-  value. Net figures use `tax_assumptions`. `unrealized_pct` and
+  value. Net figures use `tax_assumptions`. `stamp_duty`, added in 1.4.0, is
+  already subtracted from `total_gain_net`. It is null without history, and then
+  not subtracted. `unrealized_pct` and
   `unrealized_net_pct` use the open cost basis.
 - `allocations` groups market value and weight by sector, asset class, country
   and listing currency. Unidentified exposure is shown as Unknown. The entire

@@ -20,6 +20,7 @@ class Totals:
     unrealized_gain: float | None
     unrealized_gain_net: float | None
     total_gain: float | None
+    stamp_duty: float | None  # None when not calculated, and then left out of total_gain_net
     total_gain_net: float | None
     liquidation_value_net: float | None
 
@@ -81,6 +82,50 @@ def by_year(income: dict[date, float] | None) -> dict[int, float] | None:
     return totals
 
 
+def calculate_totals(
+    positions: list[EnrichedPosition], realized: dict[str, float | None], income: dict[str, float | None],
+    countries: dict[str, str | None], taxes: TaxConfig, stamp_duty: float | None = None,
+) -> Totals:
+    """Gains before and after tax. stamp_duty needs daily values, so it is None without history."""
+    market = _complete_sum(p.market_value for p in positions)
+    basis = _complete_sum(p.cost_basis_total for p in positions)
+    unrealized = _complete_sum(p.gain_loss for p in positions)
+    rate = taxes.capital_gains_tax_rate
+    if taxes.offset_losses:
+        unrealized_net = _after_tax(unrealized, rate)
+    else:
+        unrealized_net = _complete_sum(_after_tax(p.gain_loss, rate) for p in positions)
+    liquidation = None
+    if market is not None and unrealized is not None and unrealized_net is not None:
+        liquidation = market - (unrealized - unrealized_net)
+
+    # Realized gains and dividends belong to the full ledger, even after liquidation.
+    sold = _complete_sum(realized.values())
+    sold_net = _complete_sum(_after_tax(gain, rate) for gain in realized.values())
+    gross_income = _complete_sum(income.values())
+    net_income = _complete_sum(
+        None if amount is None else amount * taxes.dividend_share_kept(countries.get(symbol))
+        for symbol, amount in income.items()
+    )
+    total_net = _complete_sum((sold_net, net_income, unrealized_net))
+    if total_net is not None:
+        total_net -= stamp_duty or 0.0
+    return Totals(
+        market_value=market,
+        cost_basis=basis,
+        realized_gain=sold,
+        realized_gain_net=sold_net,
+        estimated_dividends=gross_income,
+        estimated_dividends_net=net_income,
+        unrealized_gain=unrealized,
+        unrealized_gain_net=unrealized_net,
+        total_gain=_complete_sum((sold, gross_income, unrealized)),
+        stamp_duty=stamp_duty,
+        total_gain_net=total_net,
+        liquidation_value_net=liquidation,
+    )
+
+
 def calculate_valuation(
     *,
     as_of: datetime,
@@ -88,6 +133,7 @@ def calculate_valuation(
     transactions: dict[str, list[Transaction]],
     realized: dict[str, float | None],
     dividends: dict[str, dict[date, float] | None],
+    countries: dict[str, str | None],
     taxes: TaxConfig,
     unassigned_symbols: tuple[str, ...] = (),
     warnings: tuple[str, ...] = (),
@@ -111,36 +157,7 @@ def calculate_valuation(
         if p.market_value is None and not p.valuation_issues:
             issues.append(f"{p.symbol}: market value unavailable.")
 
-    market = _complete_sum(p.market_value for p in positions)
-    basis = _complete_sum(p.cost_basis_total for p in positions)
-    unrealized = _complete_sum(p.gain_loss for p in positions)
-    rate = taxes.capital_gains_tax_rate
-    if taxes.offset_losses:
-        unrealized_net = _after_tax(unrealized, rate)
-    else:
-        unrealized_net = _complete_sum(_after_tax(p.gain_loss, rate) for p in positions)
-    liquidation = None
-    if market is not None and unrealized is not None and unrealized_net is not None:
-        liquidation = market - (unrealized - unrealized_net)
-
-    # Realized gains and dividends belong to the full ledger, even after liquidation.
-    sold = _complete_sum(realized.values())
-    sold_net = _complete_sum(_after_tax(gain, rate) for gain in realized.values())
-    gross_income = _complete_sum(income.values())
-    net_income = _after_tax(gross_income, taxes.dividends_tax_rate)
-    totals = Totals(
-        market_value=market,
-        cost_basis=basis,
-        realized_gain=sold,
-        realized_gain_net=sold_net,
-        estimated_dividends=gross_income,
-        estimated_dividends_net=net_income,
-        unrealized_gain=unrealized,
-        unrealized_gain_net=unrealized_net,
-        total_gain=_complete_sum((sold, gross_income, unrealized)),
-        total_gain_net=_complete_sum((sold_net, net_income, unrealized_net)),
-        liquidation_value_net=liquidation,
-    )
+    totals = calculate_totals(positions, realized, income, countries, taxes)
     return Valuation(
         as_of, positions, realized, {symbol: by_year(d) for symbol, d in dividends.items()}, taxes, totals, issues, unassigned_symbols
     )

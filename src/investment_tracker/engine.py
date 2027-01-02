@@ -1,7 +1,7 @@
 """One report per import, with no dependency on terminal, browser or export code."""
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from functools import cached_property
 from zoneinfo import ZoneInfo
@@ -22,13 +22,13 @@ from investment_tracker.market import MarketData, current_market, market_session
 from investment_tracker.models import Transaction
 from investment_tracker.performance import (
     Contribution, PeriodResult, contributions, daily_frame, period_results, range_results,
-    range_start,
+    range_start, stamp_duty,
 )
 from investment_tracker.portfolio import build_positions_and_transactions
 from investment_tracker.quotes import QuoteBook
 from investment_tracker.simulate import build_simulated_position
 from investment_tracker.splits import adjust_portfolio
-from investment_tracker.valuation import Valuation, calculate_valuation
+from investment_tracker.valuation import Totals, Valuation, calculate_totals, calculate_valuation
 
 REPORT_ZONE = ZoneInfo("Europe/Rome")
 
@@ -40,6 +40,7 @@ class Instrument:
     name: str | None
     asset_class: str
     currency: str
+    country: str | None
 
 
 @dataclass(frozen=True)
@@ -213,6 +214,23 @@ def _charges(
     return calculate_charges(valuation.positions, rates, day, values, funds), rates
 
 
+def totals_for(
+    valuation: Valuation, instruments: dict[str, Instrument], history: History, symbols: list[str]
+) -> Totals:
+    """Totals of some instruments, with stamp duty when their daily values are known."""
+    duty = None
+    if history.data is not None:
+        duty = stamp_duty(history.data.by_symbol.values[symbols], valuation.taxes.stamp_duty_rate)
+    everything = len(symbols) == len(instruments)
+    years = {symbol: valuation.dividends_by_year[symbol] for symbol in symbols}
+    return calculate_totals(
+        [p for p in valuation.positions if (everything if p.simulated else p.symbol in symbols)],
+        {symbol: valuation.realized_by_symbol[symbol] for symbol in symbols},
+        {symbol: None if income is None else sum(income.values()) for symbol, income in years.items()},
+        {symbol: instruments[symbol].country for symbol in symbols}, valuation.taxes, duty,
+    )
+
+
 def _freshness(market: MarketData, valuation: Valuation, received_at: datetime | None) -> Freshness:
     def oldest(times) -> datetime | None:
         return min((t for t in times if t is not None), default=None)
@@ -292,30 +310,33 @@ def _build(
         positions.append(build_simulated_position(symbol, amount, quotes=quotes))
     enriched = enrich_positions(positions, quotes=quotes)
     warnings.extend(market.take_notes())
+    instruments = {}
+    for symbol in transactions:
+        profile = market.profile(symbol)
+        instruments[symbol] = Instrument(
+            profile.get("longName") or profile.get("shortName"), asset_class(profile),
+            profile.get("currency") or "Unknown", profile.get("country"),
+        )
     valuation = calculate_valuation(
         as_of=quotes.as_of,
         positions=enriched,
         transactions=transactions,
         realized=realized,
         dividends=dividends,
+        countries={symbol: item.country for symbol, item in instruments.items()},
         taxes=taxes,
         unassigned_symbols=portfolio.unassigned_symbols,
         warnings=tuple(warnings),
     )
     allocations = build_allocations(valuation.positions, valuation.totals.market_value)
-    instruments = {}
-    for symbol in transactions:
-        profile = market.profile(symbol)
-        instruments[symbol] = Instrument(
-            profile.get("longName") or profile.get("shortName"), asset_class(profile),
-            profile.get("currency") or "Unknown",
-        )
     history = History("not_requested")
     if include_history:
         if valuation.status == "failed":
             history = History("unavailable", ("History skipped because valuation failed.",))
         else:
             history = _history(transactions, valuation, dividends, instruments)
+    if history.data is not None:
+        valuation = replace(valuation, totals=totals_for(valuation, instruments, history, list(instruments)))
 
     charges, rates = _charges(market, valuation, instruments, history, own_rates)
     return PortfolioReport(

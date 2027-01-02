@@ -17,7 +17,7 @@ from investment_tracker.store import Store
 FORMAT = "investment-tracker"
 SCHEMA_VERSION = "1.1"
 _READABLE_VERSIONS = {"0.1", "1.0", SCHEMA_VERSION}
-CALCULATION_VERSION = "1.1"
+CALCULATION_VERSION = "1.2"
 
 
 def _trade_day(day: str) -> str:

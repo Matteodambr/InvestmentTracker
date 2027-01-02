@@ -77,6 +77,8 @@ class DividendSummary:
 
     unavailable: list[str]
     range_eur: float | None
+    range_net_eur: float | None
+    last_year_net_eur: float | None
     last_year_eur: float | None  # None when the history is shorter than a year
     yield_pct: float | None
     months: list[PeriodResult]
@@ -244,17 +246,18 @@ def contributions(
 def dividend_summary(
     history: SymbolHistory, benchmarks: pd.DataFrame, sessions: pd.DatetimeIndex,
     start: pd.Timestamp, end: pd.Timestamp, resolution: str, open_values: dict[str, float | None],
+    kept: dict[str, float],
 ) -> DividendSummary:
     """Estimated income by ex-date. Symbols without dividend data are named, never counted as zero.
 
     The last 12 months end with the history, whatever window is selected. The yield compares
-    the income of open positions with their current value.
+    the income of open positions with their current value. kept is the share left after tax.
     """
     unknown = history.income.isna().any()
     unavailable = sorted(unknown.index[unknown])
     known = history.select([x for x in history.income if x not in unavailable])
     if known.income.empty:
-        return DividendSummary(unavailable, None, None, None, [], [], [])
+        return DividendSummary(unavailable, None, None, None, None, None, [], [], [])
     frame = daily_frame(known)
     no_benchmarks = benchmarks[[]]
     window = known.income.loc[start + pd.Timedelta(days=1) : end]
@@ -264,19 +267,26 @@ def dividend_summary(
         for month, row in by_month.iloc[::-1].iterrows()
         for symbol, amount in row.sort_values(ascending=False).items() if amount
     ]
-    last_year = yield_pct = None
+    share = pd.Series(kept)[known.income.columns]
+    last_year = last_year_net = yield_pct = None
     year_start = range_start("1Y", frame, sessions)
     if year_start is not None:
         recent = known.income.loc[year_start + pd.Timedelta(days=1) :].sum()
-        last_year = float(recent.sum())
+        last_year, last_year_net = float(recent.sum()), float((recent * share).sum())
         held = {x: value for x, value in open_values.items() if x in recent}
         if held and None not in held.values() and sum(held.values()) > 0:
             yield_pct = float(recent[list(held)].sum()) / sum(held.values()) * 100
     return DividendSummary(
-        unavailable, float(window.sum().sum()), last_year, yield_pct,
+        unavailable, float(window.sum().sum()), float((window.sum() * share).sum()), last_year_net, last_year, yield_pct,
         period_results(frame, no_benchmarks, "Monthly", start, end),
         period_results(frame, no_benchmarks, resolution, start, end), payments,
     )
+
+
+def stamp_duty(values: pd.DataFrame, rate: float) -> float:
+    """Yearly duty on the holdings, added up over the days they were held."""
+    daily = values.sum(axis=1)
+    return float((daily * rate / (365 + daily.index.is_leap_year)).sum())
 
 
 def income_by_day(income: dict[date, float] | None, days: pd.DatetimeIndex) -> pd.Series:

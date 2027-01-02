@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0 (2027-01-02)
+
+### Added
+
+- Gain after tax on the dashboard, with a table that shows each tax.
+- After-tax figures now include the yearly stamp duty (0.2%) and the 15% taken in the US from
+  dividends of US companies. Both rates can be changed in `config.toml`.
+
+### Changed
+
+- The number of open positions has moved into the Holdings value box.
+
 ## 1.3.1 (2027-01-02)
 
 ### Changed
