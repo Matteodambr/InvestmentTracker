@@ -11,7 +11,9 @@ need it.
 - The filters at the top apply to every view. Filtered values are labelled as subtotals.
 - In Performance, click a bar to zoom into that period. In Holdings, click a row to see
   its trades.
-- **Refresh now** reads your CSV again and gets current prices. If it fails, the previous
+- Drag a CSV anywhere on the page to show it. It is checked first, so a damaged file never
+  replaces your current report.
+- **Refresh now** gets current prices for the same CSV. If it fails, the previous
   figures stay on screen with the reason.
 - **Data notes** lists anything missing or adjusted.
 - Only your computer can open the page. Press Ctrl+C in the terminal to stop it.
@@ -24,7 +26,13 @@ need it.
 </details>
 
 <details>
-<summary><b>Using a CSV from another folder</b></summary>
+<summary><b>Choosing which CSV is used</b></summary>
+
+A CSV dragged onto the dashboard is copied to the private storage folder and used from then
+on, also for the terminal and PDF reports. You can also keep one CSV in the `data` folder.
+If you have done both, the most recently added one is used.
+
+To use a file from anywhere else:
 
 ```sh
 uv run investment-tracker --dashboard --file /path/to/portfolio.csv

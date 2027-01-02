@@ -6,7 +6,7 @@ Python CLI that turns a Yahoo Finance portfolio export into a report (terminal a
 
 | Request | Do this |
 |---|---|
-| "update", "refresh", "run the report" | `uv run investment-tracker` with the CSV in `data/`; this rewrites `portfolio_report.pdf` |
+| "update", "refresh", "run the report" | `uv run investment-tracker`; this rewrites `portfolio_report.pdf` |
 | "open the dashboard" | `uv run investment-tracker --dashboard` (runs until stopped) |
 | "refresh now", "latest prices" | Add `--refresh`. Without it, quotes up to 15 minutes old are reused |
 | No internet, or reproduce the last figures | Add `--offline` |
@@ -18,7 +18,7 @@ Python CLI that turns a Yahoo Finance portfolio export into a report (terminal a
 
 ## Updating the report
 
-1. The user exports the CSV from Yahoo Finance by hand. `data/` must hold exactly one CSV; if there are several, ask which to use and pass it with `--file`.
+1. The user exports the CSV from Yahoo Finance by hand. They drag it onto the dashboard or put it in `data/`, and the most recently added one is used. `data/` may hold only one CSV; if there are several, ask which to use and pass it with `--file`.
 2. Run the command. It needs internet access for market data, and Chrome or Chromium for the PDF.
 3. Read the output for warnings. A missing quote or exchange rate withholds the affected totals (`n/a`), and a failed refresh reuses older stored data. Say which figures are missing or out of date.
 4. Summarize: portfolio value, unrealized gain, total gain before and after tax, best and worst positions, and anything odd, such as CSV rows with no quantity (these are left out of the report).

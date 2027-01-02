@@ -44,14 +44,16 @@ def last_valid_export(store: Store, alias: str) -> str:
 
 
 def receive_export(
-    path: Path, store: Store, market: MarketData, *, alias: str, splits: tuple[Split, ...] = ()
+    source: Path | bytes, store: Store, market: MarketData, *, alias: str,
+    splits: tuple[Split, ...] = (),
 ) -> ReceivedExport:
     """Validate the original bytes, then keep a private copy. A bad file changes nothing."""
     try:
-        raw = _read_finished(path)
+        raw = source if isinstance(source, bytes) else _read_finished(source)
         with market_session(market):
             adjust_portfolio(raw, splits)
     except PortfolioImportError as exc:
-        raise PortfolioImportError(f"{exc}{last_valid_export(store, alias)}") from None
+        hint = "" if isinstance(source, bytes) else last_valid_export(store, alias)
+        raise PortfolioImportError(f"{exc}{hint}") from None
     export, new = store.record_export(alias, hashlib.sha256(raw).hexdigest(), raw)
     return ReceivedExport(raw, export.first_received_at, new)

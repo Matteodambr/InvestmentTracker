@@ -1,5 +1,6 @@
 """Local interactive view of one calculated report. Filters never request market data."""
 
+import base64
 import logging
 import socket
 import sys
@@ -19,6 +20,7 @@ from werkzeug.serving import make_server
 from investment_tracker import performance as perf
 from investment_tracker.allocation import build_allocations
 from investment_tracker.charges import FUND_CLASSES, calculate_charges, cost_by_day
+from investment_tracker.discovery import NoPortfolioError
 from investment_tracker.engine import REPORT_ZONE, PortfolioReport
 from investment_tracker.history import BENCHMARK_TICKERS
 from investment_tracker.report import freshness_line
@@ -544,26 +546,71 @@ def _status(report: PortfolioReport) -> str:
     return {"complete": "Complete", "partial": "Partial: see data notes", "failed": "Failed"}[report.status]
 
 
+def _upload(*children, className: str) -> dcc.Upload:
+    # assets/upload.js sends files dropped anywhere on the page here.
+    return dcc.Upload(html.Div(children), id="upload", className=className, className_active="dropping", style={}, style_active={}, style_reject={})
+
+
+def _start_page() -> html.Div:
+    return html.Div([
+        html.Header(html.H1("InvestmentTracker")),
+        _upload(
+            html.Strong("Drag your portfolio CSV here"), html.Br(), "or click to choose the file",
+            className="dropzone panel",
+        ),
+        html.P([
+            "To get the file, open your portfolio on Yahoo Finance in a browser and choose Export. ",
+            "It stays on this computer. Only the ticker symbols are sent to Yahoo Finance, to get prices.",
+        ], className="muted"),
+    ])
+
+
+def _problem(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, (ValueError, OSError)) else type(exc).__name__
+
+
 def create_app(
-    report: PortfolioReport, load: Callable[[str | None], PortfolioReport], update: str | None = None
+    report: PortfolioReport | None, load: Callable[..., PortfolioReport],
+    update: str | None = None, mode: str | None = None,
 ) -> Dash:
+    """Without a report, the page asks for a CSV. Added files load with the given mode."""
     app = Dash(__name__, title="InvestmentTracker", update_title=None, suppress_callback_exceptions=True)
     current = {"report": report}
-    refreshing = threading.Lock()
+    loading = threading.Lock()
 
     @app.server.before_request
     def local_only() -> None:
         # A website that points its own domain at this computer must not read the portfolio.
         if request.host.rsplit(":", 1)[0] not in {"127.0.0.1", "localhost"}:
             abort(403)
+        # Nor may another website send a file or start a refresh.
+        origin = request.headers.get("Origin")
+        if origin and origin != request.host_url.rstrip("/"):
+            abort(403)
 
     def layout() -> html.Main:
-        report = current["report"]
         return html.Main([
+            html.Div([
+                html.Div(className="spinner"),
+                html.Strong("Updating the page with your CSV"),
+                html.Div("Checking the file and getting prices. A new portfolio can take about 30 seconds."),
+            ], id="busy", className="busy", hidden=True, role="status"),
+            html.Div(id="upload-note", role="status"),
+            html.Div(page(), id="page"),
+        ])
+
+    def page() -> html.Div:
+        report = current["report"]
+        if report is None:
+            return _start_page()
+        return html.Div([
             html.Header([
                 html.H1("Portfolio" if report.alias == "default" else f"Portfolio · {report.alias}"),
                 html.Span(_status(report), id="status", className="status"),
-                html.Button("Refresh now", id="refresh", className="action push"),
+                html.Div([
+                    _upload("Drag a new CSV here or click to choose", className="droptarget"),
+                    html.Button("Refresh now", id="refresh", className="action"),
+                ], className="actions"),
             ]),
             html.Div(_header(report), id="notes"),
             *([html.Div([
@@ -579,26 +626,41 @@ def create_app(
     app.layout = layout
 
     @app.callback(
+        Output("page", "children"), Output("upload-note", "children"), Output("upload", "contents"),
+        Input("upload", "contents"), State("upload", "filename"), prevent_initial_call=True,
+        running=[(Output("busy", "hidden"), False, True)],
+    )
+    def add_csv(contents: str | None, filename: str):
+        if not contents:
+            return no_update, no_update, no_update
+        try:
+            with loading:
+                current["report"] = load(mode, base64.b64decode(contents.partition(",")[2]))
+        except Exception as exc:
+            kept = " The previous report is unchanged." if current["report"] else ""
+            message = html.Div(f"{filename} was not loaded. {_problem(exc)}{kept}", className="error")
+            # Clearing the contents lets the same file be tried again.
+            return no_update, message, None
+        return page(), html.Div(f"Now showing {filename}.", className="muted"), None
+
+    @app.callback(
         Output("version", "data"), Output("notes", "children"), Output("status", "children"),
         Input("refresh", "n_clicks"), prevent_initial_call=True,
         running=[(Output("refresh", "disabled"), True, False),
                  (Output("refresh", "children"), "Refreshing…", "Refresh now")],
     )
     def refresh(clicks: int):
-        if not refreshing.acquire(blocking=False):
+        if not loading.acquire(blocking=False):
             return no_update, no_update, no_update
         try:
             fresh = load("refresh")
-            if fresh.status == "failed":
-                raise ValueError("No open holding could be valued.")
             current["report"] = fresh
         except Exception as exc:
-            detail = str(exc) if isinstance(exc, (ValueError, OSError)) else type(exc).__name__
             return no_update, _header(
-                current["report"], f"Refresh failed. Showing the previous report. {detail}"
+                current["report"], f"Refresh failed. Showing the previous report. {_problem(exc)}"
             ), no_update
         finally:
-            refreshing.release()
+            loading.release()
         return clicks, _header(fresh), _status(fresh)
 
     @app.callback(
@@ -661,20 +723,23 @@ def _reserve_port(port: int | None) -> socket.socket:
 
 
 def serve(
-    load: Callable[[str | None], PortfolioReport], *, initial_mode: str | None, port: int | None,
+    load: Callable[..., PortfolioReport], *, initial_mode: str | None, port: int | None,
     open_browser: bool, update: str | None = None,
 ) -> None:
     with _reserve_port(port) as listener:
         print("Loading your portfolio. The first time can take about 30 seconds.", file=sys.stderr)
-        report = load(initial_mode)
-        if report.status == "failed":
-            raise ValueError("No open holding could be valued, so there is nothing to show.")
-        app = create_app(report, load, update)
+        try:
+            report = load(initial_mode)
+        except NoPortfolioError:
+            report = None
+        app = create_app(report, load, update, initial_mode)
         logging.getLogger("werkzeug").setLevel(logging.ERROR)
         number = listener.getsockname()[1]
         server = make_server("127.0.0.1", number, app.server, threaded=True, fd=listener.fileno())
         address = f"http://127.0.0.1:{number}"
         opened = open_browser and webbrowser.open(address)
+        if report is None:
+            print("No portfolio CSV found. Drag one onto the page to start.", file=sys.stderr)
         print(
             f"Your dashboard is {'open in your browser' if opened else 'ready'}: {address}\n"
             "Keep this window open while you use it. Press Ctrl+C to stop.", file=sys.stderr,

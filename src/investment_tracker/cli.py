@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import sqlite3
 import sys
 from contextlib import closing
@@ -8,7 +9,7 @@ from investment_tracker.charges import load_rates
 from investment_tracker.config import (
     load_refresh_config, load_saved_splits, load_tax_config, load_update_check,
 )
-from investment_tracker.discovery import find_portfolio_csv
+from investment_tracker.discovery import DEFAULT_DATA_DIR, find_portfolio_csv
 from investment_tracker.engine import PortfolioReport, build_report
 from investment_tracker.importer import parse_split_spec
 from investment_tracker.intake import last_valid_export, receive_export
@@ -107,22 +108,37 @@ def _run(args: argparse.Namespace) -> None:
 
 def _find_input(args: argparse.Namespace, store: Store, alias: str) -> Path:
     try:
-        path = args.file or find_portfolio_csv()
+        path = args.file or _newer_upload(store, alias) or find_portfolio_csv()
         if not path.is_file():
             raise FileNotFoundError(f"File not found: {path}")
     except FileNotFoundError as exc:
-        raise FileNotFoundError(f"{exc}{last_valid_export(store, alias)}") from None
+        raise type(exc)(f"{exc}{last_valid_export(store, alias)}") from None
+    return path
+
+
+def _newer_upload(store: Store, alias: str) -> Path | None:
+    """The CSV added on the dashboard, unless a file was put in the data folder after it."""
+    upload = store.last_upload(alias)
+    if upload is None:
+        return None
+    path, added_at = upload
+    stats = [file.stat() for file in DEFAULT_DATA_DIR.glob("*.csv")]
+    # Moving a file into the folder keeps its modification time but updates st_ctime.
+    if any(max(s.st_mtime, s.st_ctime) > added_at.timestamp() for s in stats):
+        return None
+    print(f"Using the CSV added on the dashboard on {added_at.astimezone():%Y-%m-%d %H:%M}.", file=sys.stderr)
     return path
 
 
 def _build(
-    args: argparse.Namespace, store: Store, market: MarketData, alias: str, *, history: bool
+    args: argparse.Namespace, source: Path | bytes, store: Store, market: MarketData, alias: str,
+    *, history: bool,
 ) -> tuple[PortfolioReport, dict]:
-    """Read the configured export, calculate one report and keep its valuation."""
+    """Read one export, calculate its report and keep its valuation."""
     splits = tuple(dict.fromkeys(
         parse_split_spec(spec) for spec in (*load_saved_splits(default_home(), alias), *args.apply_split)
     ))
-    export = receive_export(_find_input(args, store, alias), store, market, alias=alias, splits=splits)
+    export = receive_export(source, store, market, alias=alias, splits=splits)
     report = build_report(
         export.raw,
         taxes=load_tax_config(),
@@ -144,11 +160,18 @@ def _dashboard(args: argparse.Namespace, alias: str) -> None:
     from investment_tracker.dashboard import serve
     from investment_tracker.updates import available_update
 
-    def load(mode: str | None) -> PortfolioReport:
+    def load(mode: str | None, upload: bytes | None = None) -> PortfolioReport:
         # Requests arrive on separate threads, and SQLite connections belong to one.
         with closing(Store(default_home())) as store:
             market = MarketData(store, load_refresh_config(mode=mode))
-            return _build(args, store, market, alias, history=not args.no_history)[0]
+            source = upload if upload is not None else _find_input(args, store, alias)
+            report, _ = _build(args, source, store, market, alias, history=not args.no_history)
+            if report.status == "failed":
+                raise ValueError("No open holding could be valued, so there is nothing to show.")
+            if upload is not None:
+                store.save_upload(alias, hashlib.sha256(upload).hexdigest())
+                args.file = None  # Later refreshes follow the added CSV.
+            return report
 
     update = None
     if load_update_check() and load_refresh_config(mode=args.refresh_mode).mode != "offline":
@@ -168,7 +191,7 @@ def _report(args: argparse.Namespace, store: Store, market: MarketData, alias: s
         raise ValueError("Choose distinct paths for the CSV, PDF and JSON files.")
 
     report, data = _build(
-        args, store, market, alias,
+        args, csv_path, store, market, alias,
         history=not args.no_history and (bool(args.json) or not args.no_pdf),
     )
     if args.json:

@@ -3,9 +3,13 @@ from pathlib import Path
 DEFAULT_DATA_DIR = Path("data")
 
 
+class NoPortfolioError(FileNotFoundError):
+    """There is no export to read yet."""
+
+
 def find_portfolio_csv(data_dir: Path = DEFAULT_DATA_DIR) -> Path:
     if not data_dir.is_dir():
-        raise FileNotFoundError(
+        raise NoPortfolioError(
             f"Data directory '{data_dir}' does not exist. "
             f"Create it and place your exported Yahoo Finance portfolio CSV inside."
         )
@@ -13,7 +17,7 @@ def find_portfolio_csv(data_dir: Path = DEFAULT_DATA_DIR) -> Path:
     csv_files = sorted(data_dir.glob("*.csv"))
 
     if not csv_files:
-        raise FileNotFoundError(
+        raise NoPortfolioError(
             f"No CSV file found in '{data_dir}'. "
             f"Export your portfolio from Yahoo Finance and place the CSV there."
         )

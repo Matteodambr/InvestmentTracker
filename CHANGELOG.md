@@ -5,6 +5,7 @@
 ### Added
 
 - Local dashboard (`--dashboard`) with holdings, performance, allocation and fund charges.
+- Drag a CSV onto the dashboard to load it. Without a CSV, the dashboard opens and asks for one.
 - Time-weighted returns by range, month and year, compared with the benchmark funds,
   and gains by instrument split into price, exchange rate and income.
 - Recurring fund charges with their source, coverage and estimated cost in EUR.

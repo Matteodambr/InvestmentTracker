@@ -224,6 +224,17 @@ class Store:
             datetime.fromisoformat(row[1]), datetime.fromisoformat(row[2]),
         )
 
+    def save_upload(self, alias: str, sha256: str) -> None:
+        """Remember a recorded export as the one added on the dashboard."""
+        self.save_document("upload", alias, {"file": f"{sha256}.csv"}, datetime.now(UTC))
+
+    def last_upload(self, alias: str) -> tuple[Path, datetime] | None:
+        upload = self.document("upload", alias)
+        if upload is None or self.home is None:
+            return None
+        path = self.home / "exports" / upload.payload["file"]
+        return (path, upload.fetched_at) if path.is_file() else None
+
     # Valuations
 
     def valuation(self, alias: str, day: date) -> dict | None:
