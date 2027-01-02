@@ -13,8 +13,8 @@ need it.
   its trades.
 - Drag a CSV anywhere on the page to show it. It is checked first, so a damaged file never
   replaces your current report.
-- **Refresh now** gets current prices for the same CSV. If it fails, the previous
-  figures stay on screen with the reason.
+- **Refresh now** gets current prices, and reads a newer CSV if you put one in the `data`
+  folder. If it fails, the previous figures stay on screen with the reason.
 - **Data notes** lists anything missing or adjusted.
 - Only your computer can open the page. Press Ctrl+C in the terminal to stop it.
 
@@ -22,6 +22,18 @@ need it.
 |---|---|
 | `--no-browser` | Do not open the browser |
 | `--port 8060` | Use a fixed port. Otherwise the first free one from 8050 is used |
+
+</details>
+
+<details>
+<summary><b>Reading the dividend calendar</b></summary>
+
+The Dividends view shows estimated income before tax, by month and by instrument.
+
+- A dividend counts in the month of its ex-dividend date. The money usually arrives later.
+- Amounts use the shares you held on that date, so your broker's figures can differ.
+- Instruments without dividend data are named and left out, not counted as zero.
+- Future dividends are not predicted.
 
 </details>
 

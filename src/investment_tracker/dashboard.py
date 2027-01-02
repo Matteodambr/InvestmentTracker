@@ -29,7 +29,7 @@ from investment_tracker.updates import release_url
 _PORTFOLIO, _BENCHMARK, _CONTEXT = "#1764ae", "#c06020", "#62758a"
 _INK, _MUTED, _LINE, _NEUTRAL = "#172b40", "#506277", "#dce4ec", "#eef1f4"
 _FIRST_PORT = 8050
-_TABS = ("Overview", "Holdings", "Performance", "Allocation", "Fund charges")
+_TABS = ("Overview", "Holdings", "Performance", "Allocation", "Dividends", "Fund charges")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # Zooming into one period also shows it in smaller steps.
 _FINER = {"Yearly": "Monthly", "Quarterly": "Weekly", "Monthly": "Daily", "Weekly": "Daily", "Daily": "Daily"}
@@ -408,6 +408,89 @@ def _allocation(s: Selection) -> list:
     ]
 
 
+def _dividends(s: Selection) -> list:
+    if s.frame is None:
+        return [_no_history(s)]
+    data = s.report.history.data
+    real = {p.symbol: p.market_value for p in s.positions if not p.simulated}
+    summary = perf.dividend_summary(
+        data.by_symbol.select(s.symbols), data.benchmark_prices, data.sessions,
+        s.start, s.end, s.resolution, real,
+    )
+    missing = ", ".join(summary.unavailable)
+    about = _panel(
+        "Estimates before tax",
+        html.P("Each amount is the dividend per share times the shares you held, in the month of the "
+               "ex-dividend date. The money usually arrives later, and your broker's figures can differ."),
+        *([html.P(f"No dividend data for {missing}. The amounts below leave "
+                  f"{'it' if len(summary.unavailable) == 1 else 'them'} out.", className="error")]
+          if missing else []),
+    )
+    if summary.range_eur is None:
+        return [about]
+    year = summary.last_year_eur
+    short = "Needs 12 months of history"
+    tiles = html.Div([
+        _tile("Selected period", _money(summary.range_eur),
+              f"{s.start + pd.Timedelta(days=1):%Y-%m-%d} to {s.end:%Y-%m-%d}"),
+        _tile("Last 12 months", _money(year),
+              short if year is None else f"Up to {s.frame.index[-1]:%Y-%m-%d}"),
+        _tile("Average per month", _money(None if year is None else year / 12),
+              short if year is None else "Over the last 12 months"),
+        _tile("Yield on current value", "n/a" if summary.yield_pct is None else f"{summary.yield_pct:.2f}%",
+              short if year is None else "Open positions, last 12 months"),
+    ], className="tiles")
+    if not summary.payments:
+        return [about, tiles, _panel("No dividends in this selection", html.P(
+            "Accumulating funds reinvest their income instead of paying it out."))]
+
+    bars = _figure("€", 300)
+    amounts = [p.income_eur for p in summary.periods]
+    bars.add_trace(go.Bar(
+        x=[p.label + ("" if p.complete else " *") for p in summary.periods], y=amounts,
+        marker_color=_PORTFOLIO, customdata=_hover(amounts, "€"),
+        hovertemplate="%{customdata}<extra></extra>",
+    ))
+    bars.update_yaxes(tickformat=",.2f" if max(amounts) < 5 else ",.0f")
+    bars.update_xaxes(type="category", nticks=14)
+    rows = [{"month": month, "instrument": _label(s.report, symbol), "amount": amount}
+            for month, symbol, amount in summary.payments]
+    return [
+        about, tiles, _dividend_calendar(summary.months),
+        _panel("Dividends by period", _graph(bars), note="* Incomplete period."),
+        _panel("By month and instrument", _table([
+            _column("Month", "month"), _column("Instrument", "instrument"),
+            _column("Amount €", "amount", "number"),
+        ], rows, page=15)),
+    ]
+
+
+def _dividend_calendar(months: list[perf.PeriodResult]) -> html.Section:
+    grid: dict[int, list[float | None]] = {}
+    cells: dict[int, list[str]] = {}
+    hover: dict[int, list[str]] = {}
+    for p in months:
+        end, amount = pd.Timestamp(p.end_date), p.income_eur
+        mark = "" if p.complete else "*"
+        shown = "–" if not amount else "<0.1" if amount < 0.05 else f"{amount:,.1f}"
+        grid.setdefault(end.year, [None] * 12)[end.month - 1] = amount
+        cells.setdefault(end.year, [""] * 12)[end.month - 1] = shown + mark
+        hover.setdefault(end.year, [""] * 12)[end.month - 1] = _money(amount) + mark
+    years = sorted(grid, reverse=True)
+    fig = _figure("€", 90 + 34 * len(years))
+    fig.add_trace(go.Heatmap(
+        z=[grid[y] for y in years], x=_MONTHS, y=[str(y) for y in years], text=[cells[y] for y in years],
+        customdata=[hover[y] for y in years], texttemplate="%{text}", zmin=0, xgap=2, ygap=2,
+        showscale=False, colorscale=[[0, _NEUTRAL], [1, "#7fb0e0"]], textfont=dict(color=_INK),
+        hovertemplate="%{x} %{y}: %{customdata}<extra></extra>", hoverongaps=False,
+    ))
+    fig.update_layout(hovermode="closest")
+    fig.update_yaxes(type="category", tickprefix="", tickformat="", autorange="reversed", showgrid=False)
+    fig.update_xaxes(side="top")
+    return _panel("Dividend calendar, €", _graph(fig),
+                  note="– No dividend. * Incomplete month or cut by the selected range.")
+
+
 def _fund_charges(s: Selection) -> list:
     report = s.report
     funds = {x for x in s.symbols if report.instruments[x].asset_class in FUND_CLASSES}
@@ -469,7 +552,7 @@ def _fund_charges(s: Selection) -> list:
     ]
 
 
-_VIEWS = dict(zip(_TABS, (_overview, _holdings, _performance, _allocation, _fund_charges), strict=True))
+_VIEWS = dict(zip(_TABS, (_overview, _holdings, _performance, _allocation, _dividends, _fund_charges), strict=True))
 
 
 # Page and callbacks

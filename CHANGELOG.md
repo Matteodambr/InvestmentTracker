@@ -8,6 +8,7 @@
 - Drag a CSV onto the dashboard to load it. Without a CSV, the dashboard opens and asks for one.
 - Time-weighted returns by range, month and year, compared with the benchmark funds,
   and gains by instrument split into price, exchange rate and income.
+- Dividends view with estimated income by month and instrument in a year-by-month calendar.
 - Recurring fund charges with their source, coverage and estimated cost in EUR.
 - Versioned JSON report (`--json`), format 1.1.
 - Private local store for market data, validated exports and daily valuations, with
