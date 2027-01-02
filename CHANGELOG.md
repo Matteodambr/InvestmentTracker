@@ -1,10 +1,10 @@
 # Changelog
 
-## 1.1.0 (unreleased)
+## 1.1.0 (2027-01-02)
 
 ### Added
 
-- Local dashboard (`--dashboard`) with holdings, performance, allocation and fund charges.
+- Local dashboard with holdings, performance, allocation and fund charges.
 - Drag a CSV onto the dashboard to load it. Without a CSV, the dashboard opens and asks for one.
 - Time-weighted returns by range, month and year, compared with the benchmark funds,
   and gains by instrument split into price, exchange rate and income.
@@ -19,6 +19,8 @@
 
 ### Changed
 
+- `uv run investment-tracker` now opens the dashboard. Use `--pdf` to save the PDF report it used
+  to write, or `--terminal` (also `--no-pdf`) to print the report only.
 - Every row of the export is validated before any market request. Oversells, malformed rows and
   same-day buys and sells of one symbol now stop the run.
 - Realised gains and estimated dividends include fully sold positions.

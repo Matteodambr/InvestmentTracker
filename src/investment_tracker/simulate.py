@@ -5,9 +5,9 @@ from investment_tracker.quotes import QuoteBook
 
 
 def parse_simulation_spec(spec: str) -> tuple[str, float]:
-    """Parse a `SYMBOL:AMOUNT` spec, e.g. "EUDF.DE:1500"."""
+    """Parse a `SYMBOL:AMOUNT` spec, e.g. "AAPL:1500"."""
     if ":" not in spec:
-        raise ValueError(f"Invalid --simulate value '{spec}', expected SYMBOL:AMOUNT (e.g. EUDF.DE:1500)")
+        raise ValueError(f"Invalid --simulate value '{spec}', expected SYMBOL:AMOUNT (e.g. AAPL:1500)")
 
     symbol, _, amount_str = spec.partition(":")
     symbol = symbol.strip()

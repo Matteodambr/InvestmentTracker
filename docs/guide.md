@@ -47,7 +47,7 @@ If you have done both, the most recently added one is used.
 To use a file from anywhere else:
 
 ```sh
-uv run investment-tracker --dashboard --file /path/to/portfolio.csv
+uv run investment-tracker --file /path/to/portfolio.csv
 ```
 
 </details>
@@ -59,10 +59,11 @@ Give a Yahoo ticker and an amount in EUR. Repeat the option for several purchase
 CSV does not change, and simulated rows are marked with †.
 
 ```sh
-uv run investment-tracker --no-pdf --simulate AAPL:500 --simulate GOOGL:500
+uv run investment-tracker --simulate AAPL:500 --simulate GOOGL:500
 ```
 
-Use `--no-pdf` or `--dashboard`, otherwise the simulation replaces your PDF report.
+Add `--terminal` to see the result in the terminal instead. Avoid `--pdf` here, because the
+simulation would replace your PDF report.
 
 </details>
 
@@ -70,9 +71,9 @@ Use `--no-pdf` or `--dashboard`, otherwise the simulation replaces your PDF repo
 <summary><b>Saving a PDF or JSON file</b></summary>
 
 ```sh
-uv run investment-tracker                              # portfolio_report.pdf
-uv run investment-tracker --pdf january.pdf            # another name
-uv run investment-tracker --no-pdf --json report.json  # data for other programs
+uv run investment-tracker --pdf                # portfolio_report.pdf
+uv run investment-tracker --pdf january.pdf    # another name
+uv run investment-tracker --json report.json   # data for other programs
 ```
 
 The PDF needs Chrome or Chromium. Add `--no-history` for a quicker report without charts
@@ -137,7 +138,7 @@ so past costs based on its rates are marked with ~.
 Give each one a name, so that their stored results stay apart.
 
 ```sh
-uv run investment-tracker --dashboard --file family.csv --portfolio-alias family
+uv run investment-tracker --file family.csv --portfolio-alias family
 ```
 
 </details>
@@ -185,7 +186,7 @@ small or unusual ratios, because Yahoo also lists spin-offs as splits. Check you
 records, then give the date and new shares per old share, or `1` for no change.
 
 ```sh
-uv run investment-tracker --dashboard --apply-split ACME:20240603:2
+uv run investment-tracker --apply-split ACME:20240603:2
 ```
 
 To keep that choice, create `portfolios.toml` in the

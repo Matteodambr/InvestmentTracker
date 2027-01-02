@@ -21,24 +21,27 @@ from investment_tracker.store import Store, default_home
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Show current positions and allocation from a Yahoo Finance portfolio export.")
+    parser = argparse.ArgumentParser(description="Open a dashboard for a Yahoo Finance portfolio export. "
+        "Use --pdf, --terminal or --json for a report instead.")
     parser.add_argument(
         "--file",
         type=Path,
         default=None,
-        help="Path to the portfolio CSV. If omitted, looks for a single CSV in ./data",
+        help="Path to the portfolio CSV. If omitted, uses the latest one added to the dashboard or ./data",
     )
-    parser.add_argument(
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument(
         "--pdf",
         type=Path,
-        default=Path("portfolio_report.pdf"),
+        nargs="?",
+        const=Path("portfolio_report.pdf"),
         metavar="PATH",
-        help="Path to save the PDF report to (default: portfolio_report.pdf). Requires Chrome/Chromium.",
+        help="Save a PDF report (portfolio_report.pdf unless a path is given). Requires Chrome/Chromium.",
     )
-    parser.add_argument(
-        "--no-pdf",
+    output.add_argument(
+        "--terminal", "--no-pdf",
         action="store_true",
-        help="Skip PDF export.",
+        help="Print the report in the terminal only.",
     )
     parser.add_argument(
         "--simulate",
@@ -46,7 +49,7 @@ def main() -> None:
         default=[],
         metavar="SYMBOL:AMOUNT",
         help="Add a hypothetical purchase to the report without touching your real data, "
-        "e.g. --simulate EUDF.DE:1500. Repeatable to simulate multiple buys at once.",
+        "e.g. --simulate AAPL:500. Repeatable to simulate multiple buys at once.",
     )
     parser.add_argument(
         "--apply-split",
@@ -58,7 +61,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--json", type=Path, metavar="PATH",
-        help="Save a private JSON valuation. Combine with --no-pdf for headless use.",
+        help="Save a private JSON valuation and print the report.",
     )
     parser.add_argument(
         "--portfolio-alias", default="default", metavar="NAME",
@@ -77,17 +80,17 @@ def main() -> None:
         "--offline", action="store_const", dest="refresh_mode", const="offline",
         help="Use stored market data only, valued at the time it was collected.",
     )
-    parser.add_argument(
-        "--dashboard", action="store_true",
-        help="Explore the report in a local browser page. Writes no PDF or JSON file.",
-    )
+    # The dashboard is the default. The option stays so that earlier commands keep working.
+    parser.add_argument("--dashboard", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, help="Local dashboard port. Defaults to the first free one from 8050.")
     parser.add_argument(
         "--no-browser", action="store_true", help="Start the dashboard without opening a browser."
     )
     args = parser.parse_args()
-    if args.dashboard and args.json:
-        parser.error("--json cannot be combined with --dashboard")
+    report_only = bool(args.pdf or args.terminal or args.json)
+    if args.dashboard and report_only:
+        parser.error("--dashboard cannot be combined with --pdf, --terminal or --json")
+    args.dashboard = not report_only
     try:
         _run(args)
     except (OSError, ValueError) as exc:
@@ -184,20 +187,20 @@ def _report(args: argparse.Namespace, store: Store, market: MarketData, alias: s
     csv_path = _find_input(args, store, alias)
     if args.json and args.json.suffix.lower() != ".json":
         raise ValueError("Choose a .json file for --json.")
-    if not args.no_pdf and args.pdf.suffix.lower() != ".pdf":
+    if args.pdf and args.pdf.suffix.lower() != ".pdf":
         raise ValueError("Choose a .pdf file for --pdf.")
-    outputs = [path.resolve() for path in (args.json, None if args.no_pdf else args.pdf) if path]
+    outputs = [path.resolve() for path in (args.json, args.pdf) if path]
     if csv_path.resolve() in outputs or len(outputs) != len(set(outputs)):
         raise ValueError("Choose distinct paths for the CSV, PDF and JSON files.")
 
     report, data = _build(
         args, csv_path, store, market, alias,
-        history=not args.no_history and (bool(args.json) or not args.no_pdf),
+        history=not args.no_history and bool(args.json or args.pdf),
     )
     if args.json:
         destination = write_snapshot(args.json, data)
         print(f"Saved {report.status} JSON report to {destination}", file=sys.stderr)
 
-    render_report(report, pdf_path=None if args.no_pdf or report.status == "failed" else args.pdf)
+    render_report(report, pdf_path=None if report.status == "failed" else args.pdf)
     if report.status == "failed":
         sys.exit("Error: no open holding could be valued. No PDF was written.")

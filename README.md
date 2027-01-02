@@ -14,7 +14,7 @@ market, allocation and fund costs, on a private page on your own computer.
 2. **Run**
 
    ```sh
-   uv run investment-tracker --dashboard
+   uv run investment-tracker
    ```
 
 3. Your browser opens by itself. **Drag your Yahoo Finance CSV onto the page.**
@@ -26,10 +26,10 @@ your CSV. When you have a new export, drag it onto the page.
 
 | I want to | Run |
 |---|---|
-| Save a PDF report | `uv run investment-tracker` |
-| See the report in the terminal only | `uv run investment-tracker --no-pdf` |
-| Try out a purchase of €500 | `uv run investment-tracker --dashboard --simulate AAPL:500` |
-| Work without internet | `uv run investment-tracker --dashboard --offline` |
+| Save a PDF report | `uv run investment-tracker --pdf` |
+| See the report in the terminal only | `uv run investment-tracker --terminal` |
+| Try out a purchase of €500 | `uv run investment-tracker --simulate AAPL:500` |
+| Work without internet | `uv run investment-tracker --offline` |
 
 The [user guide](docs/guide.md) covers settings, fund costs, stock splits and how the
 figures are calculated.

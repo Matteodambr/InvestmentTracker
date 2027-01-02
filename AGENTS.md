@@ -6,11 +6,11 @@ Python CLI that turns a Yahoo Finance portfolio export into a report (terminal a
 
 | Request | Do this |
 |---|---|
-| "update", "refresh", "run the report" | `uv run investment-tracker`; this rewrites `portfolio_report.pdf` |
-| "open the dashboard" | `uv run investment-tracker --dashboard` (runs until stopped) |
+| "update", "refresh", "run the report" | `uv run investment-tracker --pdf`; this rewrites `portfolio_report.pdf` |
+| "open the dashboard" | `uv run investment-tracker` (runs until stopped) |
 | "refresh now", "latest prices" | Add `--refresh`. Without it, quotes up to 15 minutes old are reused |
 | No internet, or reproduce the last figures | Add `--offline` |
-| "what if I buy X?" | `uv run investment-tracker --no-pdf --simulate TICKER:AMOUNT_EUR` (repeat the flag for several purchases) |
+| "what if I buy X?" | `uv run investment-tracker --terminal --simulate TICKER:AMOUNT_EUR` (repeat the flag for several purchases) |
 | Match Trade Republic buys to Yahoo | `uv run investment-tracker-reconcile --file "Transaction export.csv"` |
 | Investment ideas, fund comparisons, portfolio review | Follow `.agents/skills/investment-research/SKILL.md` |
 
@@ -25,7 +25,7 @@ Python CLI that turns a Yahoo Finance portfolio export into a report (terminal a
 
 ## Rules
 
-- Use `--no-pdf` for simulations; otherwise they overwrite the real report.
+- Use `--terminal` for simulations. With `--pdf` they overwrite the real report.
 - Do not edit the CSV in `data/` unless asked.
 - Market data, validated exports and daily valuations are stored in `~/.local/share/investment-tracker/`. Do not delete or edit them unless asked.
 - Portfolio data is private. CSVs and `portfolio_report.pdf` are gitignored: never commit them, and never put holdings or amounts in tracked files or web searches.

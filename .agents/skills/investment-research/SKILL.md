@@ -34,8 +34,8 @@ and weights. The manual CSV export works for this workflow.
 Run from the repository root. Start with the actual portfolio, then use a separate invocation for each proposed basket. Repeated `--simulate` flags within one invocation add purchases to the same basket. Amounts are in EUR. Substitute the user-approved file, verified ticker and desired scenario amount in the examples.
 
 ```sh
-uv run investment-tracker --file "$PORTFOLIO_CSV" --no-pdf
-uv run investment-tracker --file "$PORTFOLIO_CSV" --no-pdf --simulate '<TICKER>:<AMOUNT_EUR>'
+uv run investment-tracker --file "$PORTFOLIO_CSV" --terminal
+uv run investment-tracker --file "$PORTFOLIO_CSV" --terminal --simulate '<TICKER>:<AMOUNT_EUR>'
 ```
 
 - The CLI adds new capital to open positions. For changes funded by selling holdings or spending cash already counted in the portfolio, calculate the scenario separately with explicit assumptions. When a simulated purchase shares a ticker with a current position, combine the two rows for exposure math and use the baseline for realized gains, dividends and history. Match the candidate using the ticker and scenario amount if the terminal truncates the simulation marker.
