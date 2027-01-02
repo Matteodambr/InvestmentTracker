@@ -1,9 +1,11 @@
 import sys
-from datetime import date, datetime
+from datetime import date, timedelta
+from decimal import Decimal
 
 import pandas as pd
 import yfinance as yf
 
+from investment_tracker.fx import MAX_LOOKBACK, FxError, daily_eur_rates, get_currency
 from investment_tracker.models import Transaction
 
 # Benchmark slug -> (display name, EUR/GBP-listed UCITS ETF ticker with deep
@@ -15,8 +17,6 @@ BENCHMARK_TICKERS: dict[str, tuple[str, str]] = {
     "msci_acwi": ("MSCI ACWI", "SSAC.L"),
     "eurostoxx50": ("Euro Stoxx 50", "EXW1.DE"),
 }
-
-_daily_fx_cache: dict[str, pd.Series] = {}
 
 
 def build_portfolio_history(
@@ -38,7 +38,11 @@ def build_portfolio_history(
     if first_date is None:
         raise ValueError("no transaction history available to reconstruct")
 
-    date_index = pd.date_range(first_date, date.today(), freq="D")
+    today = date.today()
+    if first_date > today:
+        raise ValueError("transaction history starts in the future")
+    date_index = pd.date_range(first_date, today, freq="D")
+    rates_by_currency: dict[str, pd.Series] = {}
 
     shares_by_symbol = _daily_shares_by_symbol(transactions_by_symbol, date_index)
 
@@ -48,21 +52,20 @@ def build_portfolio_history(
     for symbol, shares in shares_by_symbol.items():
         if not shares.any():
             continue
-        currency = _symbol_currency(symbol)
-        prices = _daily_close_prices(symbol, first_date, date.today())
-        if prices is None:
-            continue
-        fx = _daily_fx_rates(currency).reindex(date_index).ffill().bfill()
-        prices_eur = prices.reindex(date_index).ffill().bfill() * fx
-        symbol_value = shares * prices_eur
-        portfolio_value = portfolio_value.add(symbol_value, fill_value=0.0)
+        prices_eur = _daily_prices_eur(symbol, date_index, rates_by_currency)
+        held = shares > 0
+        missing = held & prices_eur.isna()
+        if missing.any():
+            raise ValueError(
+                f"missing or stale close or FX for {symbol} on {missing.idxmax().date()}"
+            )
+        symbol_value = (shares * prices_eur).where(held, 0.0)
+        portfolio_value += symbol_value
 
         asset_class = asset_class_by_symbol.get(symbol, "Unknown")
         if asset_class not in asset_class_value.columns:
             asset_class_value[asset_class] = 0.0
-        asset_class_value[asset_class] = asset_class_value[asset_class].add(
-            symbol_value, fill_value=0.0
-        )
+        asset_class_value[asset_class] += symbol_value
 
     invested_capital, daily_delta = _invested_capital_series(
         transactions_by_symbol, date_index
@@ -75,16 +78,15 @@ def build_portfolio_history(
 
     for slug, (_, ticker) in BENCHMARK_TICKERS.items():
         try:
-            benchmark_prices_eur = _benchmark_prices_eur(ticker, first_date, date_index)
+            benchmark_prices_eur = _daily_prices_eur(
+                ticker, date_index, rates_by_currency, benchmark=True
+            )
         except Exception as exc:
             print(
                 f"Warning: could not fetch benchmark data for {ticker}: {exc}; "
                 "skipping this benchmark",
                 file=sys.stderr,
             )
-            history_df[f"benchmark_{slug}"] = float("nan")
-            continue
-        if benchmark_prices_eur is None:
             history_df[f"benchmark_{slug}"] = float("nan")
             continue
         history_df[f"benchmark_{slug}"] = _replicate_contribution_growth(
@@ -116,82 +118,56 @@ def _daily_shares_by_symbol(
 ) -> dict[str, pd.Series]:
     result: dict[str, pd.Series] = {}
     for symbol, transactions in transactions_by_symbol.items():
-        events = sorted(
-            (_parse_trade_date(t.trade_date), t.quantity, t.txn_type) for t in transactions
-        )
-        deltas = pd.Series(0.0, index=date_index)
-        warned = False
-        running = 0.0
-        for txn_date, quantity, txn_type in events:
-            ts = pd.Timestamp(txn_date)
-            if ts not in deltas.index:
-                continue
-            signed = quantity if txn_type == "BUY" else -quantity
-            deltas.loc[ts] += signed
-            running += signed
-            if running < 0 and not warned:
-                print(
-                    f"Warning: reconstructed share count for {symbol} went negative "
-                    f"on {txn_date} (sells not matched by prior buys in this CSV); "
-                    "historical chart figures for this symbol may be inaccurate",
-                    file=sys.stderr,
-                )
-                warned = True
-        result[symbol] = deltas.cumsum()
+        # Transactions are already expressed in split-adjusted shares.
+        # Avoid phantom fractional holdings when a position closes.
+        balances = {}
+        running = Decimal(0)
+        for txn in sorted(transactions, key=lambda t: t.trade_date):
+            ts = pd.Timestamp(_parse_trade_date(txn.trade_date))
+            if ts not in date_index:
+                raise ValueError(f"trade date outside valuation period for {symbol}")
+            quantity = Decimal(str(txn.quantity))
+            running += quantity if txn.txn_type == "BUY" else -quantity
+            if running < 0:
+                raise ValueError(f"negative share count for {symbol} on {ts.date()}")
+            balances[ts] = float(running)
+        result[symbol] = pd.Series(balances, dtype=float).reindex(date_index).ffill().fillna(0.0)
     return result
 
 
-def _symbol_currency(symbol: str) -> str:
-    from investment_tracker.fx import get_currency
-
-    return get_currency(symbol)
-
-
-def _daily_close_prices(symbol: str, start: date, end: date) -> pd.Series | None:
-    try:
-        hist = yf.Ticker(symbol).history(start=start, end=end + pd.Timedelta(days=1))
-    except Exception as exc:
-        print(f"Warning: could not fetch price history for {symbol}: {exc}", file=sys.stderr)
-        return None
+def _daily_prices_eur(
+    symbol: str,
+    days: pd.DatetimeIndex,
+    rates_by_currency: dict[str, pd.Series],
+    *,
+    benchmark: bool = False,
+) -> pd.Series:
+    # Portfolio values use split-adjusted closes without dividend adjustments.
+    # Preserve the existing adjusted benchmark series and its trading-day gaps.
+    hist = yf.Ticker(symbol).history(
+        start=days[0].date() if benchmark else days[0].date() - MAX_LOOKBACK,
+        end=days[-1].date() + timedelta(days=1),
+        auto_adjust=benchmark,
+    )
     if hist is None or hist.empty or "Close" not in hist:
-        print(f"Warning: no price history available for {symbol}", file=sys.stderr)
-        return None
-    closes = hist["Close"]
+        raise ValueError(f"no price history for {symbol}")
+    closes = pd.to_numeric(hist["Close"], errors="coerce").astype(float)
     closes.index = pd.to_datetime(closes.index).tz_localize(None).normalize()
-    return closes[~closes.index.duplicated(keep="last")]
+    closes = closes[~closes.index.duplicated(keep="last")].sort_index()
+    closes = closes.where((closes > 0) & (closes < float("inf")))
+    if benchmark:
+        closes = closes.reindex(days)
+    else:
+        closes = closes.reindex(days, method="ffill", tolerance=MAX_LOOKBACK)
 
-
-def _daily_fx_rates(currency: str) -> pd.Series:
-    if currency == "EUR":
-        return pd.Series(1.0, index=pd.date_range("2000-01-01", date.today(), freq="D"))
-
-    if currency in _daily_fx_cache:
-        return _daily_fx_cache[currency]
-
-    full_range = pd.date_range("2000-01-01", date.today(), freq="D")
-    rate = pd.Series(1.0, index=full_range)
-    try:
-        hist = yf.Ticker(f"EUR{currency}=X").history(start="2000-01-01")
-        if hist is not None and not hist.empty and "Close" in hist:
-            closes = hist["Close"]
-            closes.index = pd.to_datetime(closes.index).tz_localize(None).normalize()
-            closes = closes[~closes.index.duplicated(keep="last")]
-            rate = (1.0 / closes).reindex(full_range).ffill().bfill()
-        else:
-            print(
-                f"Warning: no historical EUR/{currency} rate series available; "
-                "treating as 1:1 for historical charts",
-                file=sys.stderr,
-            )
-    except Exception as exc:
-        print(
-            f"Warning: could not fetch historical EUR/{currency} rate series: {exc}; "
-            "treating as 1:1 for historical charts",
-            file=sys.stderr,
-        )
-
-    _daily_fx_cache[currency] = rate
-    return rate
+    currency = get_currency(symbol)
+    if currency not in rates_by_currency:
+        rates_by_currency[currency] = daily_eur_rates(currency, days)
+    rates = rates_by_currency[currency]
+    if benchmark and (closes.notna() & rates.isna()).any():
+        raise FxError(f"Missing historical FX for benchmark {symbol}.")
+    prices = closes * rates
+    return prices.where((prices > 0) & (prices < float("inf")))
 
 
 def _invested_capital_series(
@@ -212,22 +188,6 @@ def _invested_capital_series(
                 cash_flow = -(cash_flow - txn.commission_eur)
             daily_delta.loc[ts] += cash_flow
     return daily_delta.cumsum(), daily_delta
-
-
-def _benchmark_prices_eur(
-    ticker: str, first_date: date, date_index: pd.DatetimeIndex
-) -> pd.Series | None:
-    prices = _daily_close_prices(ticker, first_date, date.today())
-    if prices is None:
-        return None
-    currency = _symbol_currency(ticker)
-    fx = _daily_fx_rates(currency).reindex(date_index).ffill().bfill()
-    # Benchmarks may start trading later than the portfolio (e.g. a fund
-    # inception after the user's first transaction) or have gaps at the
-    # start of the requested range; leave those as NaN rather than
-    # forward/back-filling across a real absence of data, so the chart
-    # honestly shows the benchmark line starting late.
-    return prices.reindex(date_index) * fx
 
 
 def _replicate_contribution_growth(

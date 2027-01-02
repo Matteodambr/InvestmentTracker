@@ -40,6 +40,34 @@ The tracker validates the entire export before requesting market data.
 To keep an export outside the checkout, pass its path with
 `uv run investment-tracker --file /path/to/portfolio.csv`.
 
+## Accounting and stock splits
+
+The report uses moving weighted-average cost, including buy commissions. Sale
+commissions reduce proceeds. Market value covers open holdings only. Realised
+gains and estimated income include fully sold positions, even after liquidation.
+Cumulative gain percentages are unavailable because the cost of the remaining
+shares cannot measure lifetime performance.
+
+Trades use trade-date FX. Ordinary dividends are gross estimates based on shares
+held immediately before the ex-date and the FX rate on that date. These figures
+do not confirm broker payments or withholding. For market closures, the tracker
+can use a previous close up to five calendar days old. Missing trade FX stops
+the report. Missing dividend data or FX makes income and combined gains unavailable.
+
+By default, the tracker assumes exported trades already use current share units.
+Check any reported split against your broker records. If the original quantities
+and prices still need adjustment, supply the effective date and new shares per old
+share. For example, for a two-for-one split in a fictional holding, run
+
+```sh
+uv run investment-tracker --no-pdf --apply-split ACME:20240603:2
+```
+
+This doubles earlier buy and sell quantities and halves their unit prices, leaving
+commissions unchanged. Trades on the split date already use the new units. Use
+`0.1` for a one-for-ten reverse split. Repeat the flag for multiple events.
+Applying the same adjustment to corrected lots would double-count the split.
+
 ## Configuring tax rates
 
 The "net" figures in the report apply a flat tax rate to capital gains and dividends, configured in `config.toml` at the project root:
@@ -72,21 +100,21 @@ The report is printed to the terminal and, unless `--no-pdf` is passed, also exp
 | WGT (Widget ETF)              |       50 |   €40.00 | €38.20 |                - |    €1,910.00 |   €-90.00 |      -4.50% |         - | 30.34% |
 | FOO (Foo Fund)                |       20 |   €55.00 | €61.75 |                - |    €1,235.00 |   €135.00 |     +12.27% |     €8.50 | 19.62% |
 +-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
-| Realized (dividends)          |          |          |        |                  |              |           |             |    €50.50 |        |
-| Realized net (26% tax)        |          |          |        |                  |              |           |             |    €37.37 |        |
+| Estimated dividends           |          |          |        |                  |              |           |             |    €50.50 |        |
+| Estimated net (26% tax)       |          |          |        |                  |              |           |             |    €37.37 |        |
 +-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
-| Realized (capital gain)       |          |          |        |                  |              |    €15.00 |      +0.27% |           |        |
-| Realized net (26% tax)        |          |          |        |                  |              |    €11.10 |      +0.20% |           |        |
+| Realized (capital gain)       |          |          |        |                  |              |    €15.00 |         n/a |           |        |
+| Realized net (26% tax)        |          |          |        |                  |              |    €11.10 |         n/a |           |        |
 +-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
 | Unrealized (capital gain)     |          |          |        |                  |              |   €695.00 |     +12.41% |           |        |
 | Unrealized net (26% tax)      |          |          |        |                  |  €6,114.30 * |   €514.30 |      +9.18% |           |        |
 +-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
-| Total (realized + unrealized) |          |          |        |                  |    €6,360.50 |   €760.50 |     +13.58% |           |        |
-| Total net (after tax)         |          |          |        |                  |    €6,162.77 |   €562.77 |     +10.05% |           |        |
+| Total (realized + unrealized) |          |          |        |                  |    €6,295.00 |   €760.50 |         n/a |           |        |
+| Total net (after tax)         |          |          |        |                  |              |   €562.77 |         n/a |           |        |
 +-------------------------------+----------+----------+--------+------------------+--------------+-----------+-------------+-----------+--------+
 ```
 
-**\* Money received if everything were sold in this moment (current market value minus 26% tax on capital gain).**
+**\* Estimated liquidation value under the configured tax assumptions.**
 
 ```text
              Sector Allocation
@@ -137,13 +165,13 @@ The report is printed to the terminal and, unless `--no-pdf` is passed, also exp
 Use `--simulate SYMBOL:AMOUNT` to preview how buying a position would affect the report, without touching your real data or the CSV in `data/`. `AMOUNT` is in EUR and is converted at the current spot rate if the ticker trades in another currency.
 
 ```sh
-uv run investment-tracker --simulate EUDF.DE:1500
+uv run investment-tracker --no-pdf --simulate EUDF.DE:1500
 ```
 
 Repeat the flag to simulate multiple purchases at once:
 
 ```sh
-uv run investment-tracker --simulate EUDF.DE:1500 --simulate NVDA:500
+uv run investment-tracker --no-pdf --simulate EUDF.DE:1500 --simulate NVDA:500
 ```
 
 The simulated position is added at its current market price (so it starts at €0 gain/loss) and is marked with a `†` in the Positions table and a footnote, so it's never confused with a real holding.

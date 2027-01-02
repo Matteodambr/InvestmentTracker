@@ -91,7 +91,7 @@ def build_portfolio_value_chart(history_df: pd.DataFrame) -> go.Figure:
     _style_chart(
         fig,
         "Portfolio value vs. benchmarks",
-        "Benchmarks apply the portfolio’s net contributions at the same dates where data is available.",
+        "Holdings exclude cash dividends. Benchmark funds use adjusted prices and matched flows where available.",
         dict(tickprefix="€", tickformat=",.0f"),
     )
     return fig
@@ -187,8 +187,8 @@ def build_dividend_income_chart(
 
     _style_chart(
         fig,
-        "Dividend income by year",
-        "Gross dividends by holding",
+        "Estimated dividend income by year",
+        "Gross EUR by ex-date year, including closed positions",
         dict(tickprefix="€", rangemode="tozero"),
     )
     fig.update_layout(barmode="stack", bargap=0.45, legend_traceorder="normal")

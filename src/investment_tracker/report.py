@@ -84,7 +84,8 @@ def render_report(
     pdf_path: Path | None = None,
     history_df: pd.DataFrame | None = None,
     asset_class_history_df: pd.DataFrame | None = None,
-    dividends_by_symbol_by_year: dict[str, dict[int, float]] | None = None,
+    dividends_by_symbol_by_year: dict[str, dict[int, float] | None] | None = None,
+    realized_gain_by_symbol: dict[str, float] | None = None,
 ) -> None:
     tax_config = tax_config or TaxConfig()
     console = Console(record=pdf_path is not None, width=200 if pdf_path is not None else None)
@@ -92,17 +93,32 @@ def render_report(
     total_value = sum(p.market_value for p in positions)
     total_cost = sum(p.cost_basis_total for p in positions)
 
-    # Realized: cash already collected (dividends) or locked in (partial sells
-    # of positions still held). Unrealized: paper gains on positions still
-    # held (price appreciation on shares not yet sold).
-    realized_dividends = sum(p.dividends_received for p in positions)
-    realized_dividends_net = sum(
-        p.dividends_net_of_tax(tax_config.dividends_tax_rate) for p in positions
+    # Use the complete transaction ledger, including symbols no longer held.
+    gains = (
+        realized_gain_by_symbol.values()
+        if realized_gain_by_symbol is not None
+        else [p.realized_capital_gain for p in positions if not p.simulated]
     )
-    realized_capital_gain = sum(p.realized_capital_gain for p in positions)
+    realized_capital_gain = sum(gains)
     realized_capital_gain_net = sum(
-        p.realized_capital_gain_net_of_tax(tax_config.capital_gains_tax_rate) for p in positions
+        gain - max(gain, 0) * tax_config.capital_gains_tax_rate for gain in gains
     )
+    chart_income = None
+    if dividends_by_symbol_by_year is None:
+        income = [p.dividends_received for p in positions if not p.simulated]
+    else:
+        income = [
+            sum(by_year.values()) if by_year is not None else None
+            for by_year in dividends_by_symbol_by_year.values()
+        ]
+    income_complete = None not in income
+    realized_dividends = realized_dividends_net = None
+    if income_complete:
+        realized_dividends = sum(amount for amount in income if amount is not None)
+        realized_dividends_net = realized_dividends * (1 - tax_config.dividends_tax_rate)
+        if dividends_by_symbol_by_year:
+            chart_income = {k: v for k, v in dividends_by_symbol_by_year.items() if v}
+
     # With offset_losses enabled (Italian "minusvalenze"), losses on some
     # positions offset gains on others, so unrealized tax is computed on the
     # net gain/loss across the whole portfolio rather than per position.
@@ -117,17 +133,13 @@ def render_report(
             for p in positions
         )
 
-    total_return = realized_dividends + realized_capital_gain + unrealized
-    total_return_net = realized_dividends_net + realized_capital_gain_net + unrealized_net
+    total_return = total_return_net = None
+    if realized_dividends is not None and realized_dividends_net is not None:
+        total_return = realized_dividends + realized_capital_gain + unrealized
+        total_return_net = realized_dividends_net + realized_capital_gain_net + unrealized_net
 
-    realized_capital_gain_pct = (realized_capital_gain / total_cost * 100) if total_cost else None
-    realized_capital_gain_net_pct = (
-        (realized_capital_gain_net / total_cost * 100) if total_cost else None
-    )
     unrealized_pct = (unrealized / total_cost * 100) if total_cost else None
     unrealized_net_pct = (unrealized_net / total_cost * 100) if total_cost else None
-    total_return_pct = (total_return / total_cost * 100) if total_cost else None
-    total_return_net_pct = (total_return_net / total_cost * 100) if total_cost else None
 
     _render_positions_table(
         console,
@@ -138,17 +150,15 @@ def render_report(
         realized_dividends_net,
         realized_capital_gain,
         realized_capital_gain_net,
-        realized_capital_gain_pct,
-        realized_capital_gain_net_pct,
         unrealized,
         unrealized_net,
         unrealized_pct,
         unrealized_net_pct,
         total_return,
         total_return_net,
-        total_return_pct,
-        total_return_net_pct,
     )
+    if not income_complete:
+        console.print("[yellow]Dividend history or FX incomplete. Income and combined gains unavailable.[/yellow]")
     if has_simulated:
         console.print(
             "[yellow]† Simulated position from --simulate: not a real holding, added only to "
@@ -177,7 +187,7 @@ def render_report(
             )
 
     if pdf_path is not None and html is not None:
-        figures = _build_figures(history_df, asset_class_history_df, dividends_by_symbol_by_year)
+        figures = _build_figures(history_df, asset_class_history_df, chart_income)
         sector, asset_class, geographic, currency = allocation_html
         sections = (
             '<section class="allocation-tables">'
@@ -250,20 +260,16 @@ def _render_positions_table(
     positions: list[EnrichedPosition],
     total_value: float,
     tax_config: TaxConfig,
-    realized_dividends: float,
-    realized_dividends_net: float,
+    realized_dividends: float | None,
+    realized_dividends_net: float | None,
     realized_capital_gain: float,
     realized_capital_gain_net: float,
-    realized_capital_gain_pct: float | None,
-    realized_capital_gain_net_pct: float | None,
     unrealized: float,
     unrealized_net: float,
     unrealized_pct: float | None,
     unrealized_net_pct: float | None,
-    total_return: float,
-    total_return_net: float,
-    total_return_pct: float | None,
-    total_return_net_pct: float | None,
+    total_return: float | None,
+    total_return_net: float | None,
 ) -> None:
     table = Table(title="Positions")
     table.add_column("Symbol", max_width=_SYMBOL_COLUMN_WIDTH, no_wrap=True)
@@ -274,7 +280,7 @@ def _render_positions_table(
     table.add_column("Market Value", justify="right")
     table.add_column("Gain/Loss", justify="right")
     table.add_column("Gain/Loss %", justify="right")
-    table.add_column("Dividends", justify="right")
+    table.add_column("Est. dividends", justify="right")
     table.add_column("Weight", justify="right")
 
     for p in sorted(positions, key=lambda p: p.market_value, reverse=True):
@@ -304,29 +310,28 @@ def _render_positions_table(
             _fmt_money(p.market_value),
             f"[{style}]{_fmt_money(p.gain_loss)}[/{style}]",
             f"[{style}]{_fmt_pct(p.gain_loss_pct)}[/{style}]",
-            _fmt_money(p.dividends_received) if p.dividends_received else "-",
+            _fmt_money(p.dividends_received) if p.dividends_received is not None else "n/a",
             f"{p.weight_pct(total_value):.2f}%",
         )
 
     table.add_section()
-    _add_summary_row(table, "Realized (dividends)", dividends=realized_dividends)
+    _add_summary_row(table, "Estimated dividends", dividends=realized_dividends, income_row=True)
     _add_summary_row(
         table,
-        f"Realized net ({tax_config.dividends_tax_rate:.0%} tax)",
+        f"Estimated net ({tax_config.dividends_tax_rate:.0%} tax)",
         dividends=realized_dividends_net,
+        income_row=True,
     )
     table.add_section()
     _add_summary_row(
         table,
         "Realized (capital gain)",
         gain_loss=realized_capital_gain,
-        gain_loss_pct=realized_capital_gain_pct,
     )
     _add_summary_row(
         table,
         f"Realized net ({tax_config.capital_gains_tax_rate:.0%} tax)",
         gain_loss=realized_capital_gain_net,
-        gain_loss_pct=realized_capital_gain_net_pct,
     )
     table.add_section()
     _add_summary_row(
@@ -345,24 +350,18 @@ def _render_positions_table(
     _add_summary_row(
         table,
         "Total (realized + unrealized)",
-        market_value=total_value + realized_dividends + realized_capital_gain,
+        market_value=total_value,
         gain_loss=total_return,
-        gain_loss_pct=total_return_pct,
     )
     _add_summary_row(
         table,
         "Total net (after tax)",
-        market_value=(total_value - (unrealized - unrealized_net))
-        + realized_dividends_net
-        + realized_capital_gain_net,
         gain_loss=total_return_net,
-        gain_loss_pct=total_return_net_pct,
     )
 
     table.caption = (
-        "[bold blue]* Money received if everything were sold in this moment "
-        f"(current market value minus {tax_config.capital_gains_tax_rate:.0%} tax on capital "
-        "gain).[/bold blue]"
+        "[bold blue]* Estimated liquidation value. Market value includes open holdings only. "
+        "Gains include closed positions. Dividend estimates use ex-date holdings and FX.[/bold blue]"
     )
     table.caption_justify = "left"
     console.print(table)
@@ -377,6 +376,7 @@ def _add_summary_row(
     gain_loss_pct: float | None = None,
     dividends: float | None = None,
     market_value_style: str = "",
+    income_row: bool = False,
 ) -> None:
     gain_loss_style = _gain_loss_style(gain_loss) if gain_loss is not None else "white"
     dividends_style = _gain_loss_style(dividends) if dividends is not None else "white"
@@ -392,13 +392,13 @@ def _add_summary_row(
         else "",
         f"[bold {gain_loss_style}]{_fmt_money(gain_loss)}[/bold {gain_loss_style}]"
         if gain_loss is not None
-        else "",
+        else ("" if income_row else "n/a"),
         f"[bold {gain_loss_style}]{_fmt_pct(gain_loss_pct)}[/bold {gain_loss_style}]"
         if gain_loss is not None
         else "",
         f"[bold {dividends_style}]{_fmt_money(dividends)}[/bold {dividends_style}]"
         if dividends is not None
-        else "",
+        else ("n/a" if income_row else ""),
         "",
     )
 

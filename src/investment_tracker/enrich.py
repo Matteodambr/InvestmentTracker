@@ -2,33 +2,11 @@ import sys
 
 import yfinance as yf
 
+from investment_tracker.fx import current_eur_rate, get_currency
 from investment_tracker.models import EnrichedPosition, Position
 
-_eur_rate_cache: dict[str, float] = {}
 _holding_country_cache: dict[str, str | None] = {}
 
-
-def _eur_conversion_rate(currency: str) -> float:
-    """Rate to multiply a price in `currency` by to get EUR."""
-    if currency == "EUR":
-        return 1.0
-    if currency in _eur_rate_cache:
-        return _eur_rate_cache[currency]
-
-    rate = 1.0
-    try:
-        fx = yf.Ticker(f"EUR{currency}=X")
-        info = fx.info
-        quote = info.get("currentPrice") or info.get("regularMarketPrice")
-        if quote:
-            rate = 1.0 / quote
-        else:
-            print(f"Warning: no EUR/{currency} rate available; treating as 1:1", file=sys.stderr)
-    except Exception as exc:
-        print(f"Warning: could not fetch EUR/{currency} rate: {exc}; treating as 1:1", file=sys.stderr)
-
-    _eur_rate_cache[currency] = rate
-    return rate
 
 _ASSET_CLASS_LABELS = {
     "EQUITY": "Equity",
@@ -81,8 +59,8 @@ def enrich_positions(positions: list[Position]) -> list[EnrichedPosition]:
         if current_price is None:
             print(f"Warning: no current price available for {position.symbol}", file=sys.stderr)
 
-        currency = info.get("currency") or "EUR"
-        eur_rate = _eur_conversion_rate(currency)
+        currency = info.get("currency") or get_currency(position.symbol)
+        eur_rate = current_eur_rate(currency)
         if eur_rate != 1.0 and current_price is not None:
             current_price *= eur_rate
 

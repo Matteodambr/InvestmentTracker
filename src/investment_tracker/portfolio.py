@@ -4,7 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from investment_tracker.fx import eur_rate_on_date, get_currency
-from investment_tracker.importer import Trade, parse_portfolio
+from investment_tracker.importer import Split, Trade, parse_portfolio
 from investment_tracker.models import Position, Transaction
 
 
@@ -14,10 +14,10 @@ def load_positions(csv_path: Path) -> list[Position]:
 
 
 def load_positions_and_transactions(
-    csv_path: Path,
+    csv_path: Path, *, splits: tuple[Split, ...] = (),
 ) -> tuple[list[Position], dict[str, list[Transaction]], dict[str, float]]:
     with csv_path.open(encoding="utf-8-sig", newline="") as source:
-        portfolio = parse_portfolio(source)
+        portfolio = parse_portfolio(source, splits=splits)
 
     if portfolio.unassigned_symbols:
         print(

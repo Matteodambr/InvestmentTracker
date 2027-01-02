@@ -7,7 +7,7 @@ import pandas as pd
 from rich.console import Console
 from rich.table import Table
 
-from investment_tracker.fx import eur_rate_on_date, get_currency
+from investment_tracker.fx import FxError, eur_rate_on_date, get_currency
 
 _CURRENCY_SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CHF": "CHF "}
 
@@ -56,7 +56,7 @@ def parse_trade_republic_buys(csv_path: Path) -> list[BuyLot]:
         name = names.iloc[0] if not names.empty else ""
         currency = get_currency(symbol)
         eur_rate = eur_rate_on_date(currency, trade_date)  # multiply native by this to get EUR
-        avg_price_native = avg_price_eur / eur_rate if eur_rate else avg_price_eur
+        avg_price_native = avg_price_eur / eur_rate
 
         lots.append(
             BuyLot(
@@ -122,7 +122,11 @@ def main() -> None:
         print(f"Error: File not found: {args.file}", file=sys.stderr)
         sys.exit(1)
 
-    lots = parse_trade_republic_buys(args.file)
+    try:
+        lots = parse_trade_republic_buys(args.file)
+    except FxError as exc:
+        print(f"Error: {exc} Cannot calculate native buy prices.", file=sys.stderr)
+        sys.exit(1)
     if not lots:
         print("No BUY transactions found in the file.", file=sys.stderr)
         sys.exit(1)

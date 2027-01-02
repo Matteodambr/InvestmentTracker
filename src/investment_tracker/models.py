@@ -29,7 +29,7 @@ class EnrichedPosition:
     currency: str = "Unknown"  # native trading currency, e.g. "USD", "EUR"
     sector_weightings: dict[str, float] | None = None  # for funds/ETFs: sector -> weight (0-1)
     country_weightings: dict[str, float] | None = None  # for funds/ETFs: country -> weight (0-1)
-    dividends_received: float = 0.0
+    dividends_received: float | None = 0.0  # estimated gross EUR, None if unavailable
     realized_capital_gain: float = 0.0  # from partial sells while still holding the position
     name: str | None = None
     eur_conversion_rate: float = 1.0  # multiply native-currency amounts by this to get EUR
@@ -67,7 +67,9 @@ class EnrichedPosition:
             return None
         return (self.gain_loss / self.cost_basis_total) * 100
 
-    def dividends_net_of_tax(self, dividends_tax_rate: float) -> float:
+    def dividends_net_of_tax(self, dividends_tax_rate: float) -> float | None:
+        if self.dividends_received is None:
+            return None
         return self.dividends_received * (1 - dividends_tax_rate)
 
     def realized_capital_gain_net_of_tax(self, capital_gains_tax_rate: float) -> float:
@@ -76,16 +78,21 @@ class EnrichedPosition:
         return self.realized_capital_gain
 
     @property
-    def total_return(self) -> float:
+    def total_return(self) -> float | None:
+        if self.dividends_received is None:
+            return None
         return self.gain_loss + self.dividends_received + self.realized_capital_gain
 
-    def total_return_net_of_tax(self, capital_gains_tax_rate: float, dividends_tax_rate: float) -> float:
+    def total_return_net_of_tax(self, capital_gains_tax_rate: float, dividends_tax_rate: float) -> float | None:
+        income = self.dividends_net_of_tax(dividends_tax_rate)
+        if income is None:
+            return None
         capital_gain_net = (
             self.gain_loss * (1 - capital_gains_tax_rate) if self.gain_loss > 0 else self.gain_loss
         )
         return (
             capital_gain_net
-            + self.dividends_net_of_tax(dividends_tax_rate)
+            + income
             + self.realized_capital_gain_net_of_tax(capital_gains_tax_rate)
         )
 
